@@ -1,0 +1,216 @@
+<div align="center">
+
+<img src="assets/logo.png" width="84" alt="gpt-switch logo">
+
+# gpt-switch
+
+**Switch OpenAI Codex CLI accounts from your terminal.**<br>
+Keep one <code>$CODEX_HOME</code> for work and personal accounts. Your OS keyring stores the saved credentials.
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Zero Network](https://img.shields.io/badge/network-0%20requests-10B981)
+![Zero Runtime Deps](https://img.shields.io/badge/runtime%20deps-0-22D3EE)
+![OS Keyring](https://img.shields.io/badge/vault-OS%20Keyring-34D399)
+![Platform: macOS · Linux · Windows](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-lightgrey.svg)
+
+[Install](#install) · [Quick start](#quick-start) · [Commands](#commands) · [Local demo](#try-the-cli-locally) · [简体中文](README.zh-CN.md)
+
+<img src="assets/preview.png" width="100%" alt="gpt-switch with work active, personal selected, a switch confirmation and keyboard shortcuts">
+<br>
+<sub>Select an account with the arrow keys, press <kbd>Enter</kbd> to switch, or press <kbd>u</kbd> to switch back.</sub>
+
+</div>
+
+## Security and isolation
+
+`gpt-switch` enforces these local boundaries in code and automated validation:
+
+- Zero runtime dependencies. `package.json` omits `dependencies`, and `dist/cli.mjs` runs on Node.js built-ins alone.
+- Zero network I/O. `scripts/validate-security.mts` parses `src/` with `oxc-parser` and blocks `fetch()`, `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dgram`, `node:dns`, `node:module`, dynamic non-literal `import()`, and OpenAI API URLs.
+- Zero third-party OAuth clients, API proxies, or background quota polling. Official `codex login` performs all authentication.
+- Zero plaintext account backups on disk. Saved credentials live in the OS native keyring under service `gpt-switch-vault`, and secrets pass to OS keyring tools over `stdin` only.
+- Zero forced process kills. `src/` never calls `SIGKILL`, `pkill -9`, or `taskkill /F`.
+
+## Requirements
+
+- Node.js `^22.20.0 || >=24.0.0`
+- OpenAI Codex CLI (verified against `codex-cli 0.177.1`)
+- An accessible OS keyring backend:
+  - macOS uses Keychain via `/usr/bin/security`.
+  - Linux uses Secret Service via `secret-tool` (`libsecret-tools` on Debian and Ubuntu, `libsecret` on Fedora and Arch).
+  - Windows uses Windows Credential Manager via `powershell.exe` and `advapi32.dll`.
+
+## Install
+
+### Homebrew (macOS and Linux)
+
+```sh
+brew install ifelseboyxx/tap/gpt-switch
+```
+
+### Shell installer (macOS and Linux)
+
+The installer downloads a GitHub Release artifact and verifies its SHA-256 digest against `SHA256SUMS.txt` before installing to `~/.local/bin/gpt-switch`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/install.sh | sh
+```
+
+You can pass options to `scripts/install.sh`:
+
+- `--version <vX.Y.Z>` installs a specific release tag.
+- `--bin-dir <dir>` changes the install directory (also configurable with `GPT_SWITCH_BIN_DIR`).
+- `--from-main` installs `dist/cli.mjs` from `main` without `SHA256SUMS.txt` verification.
+- `--local <file>` installs from a local `dist/cli.mjs` build.
+- `--uninstall` removes the installed binary.
+
+### PowerShell installer (Windows)
+
+The installer verifies `SHA256SUMS.txt` and installs `cli.mjs` plus a `gpt-switch.cmd` shim into `%LOCALAPPDATA%\gpt-switch`.
+
+```powershell
+irm https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/install.ps1 | iex
+```
+
+`scripts/install.ps1` supports `-Version <vX.Y.Z>`, `-InstallDir <dir>`, `-FromMain`, and `-Uninstall`.
+
+### npm or pnpm
+
+Choose one command to install the package from the GitHub release.
+
+```sh
+npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.1.0/gpt-switch-0.1.0.tgz
+pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.1.0/gpt-switch-0.1.0.tgz
+```
+
+## Quick start
+
+1. Sign in with `codex login` if you do not have an active Codex session.
+2. Archive the active session in the OS keyring vault.
+
+   ```sh
+   gpt-switch save -a work
+   ```
+
+3. Add a second account. `gpt-switch add` backs up your active session, clears the active Codex slot, prompts you to run `codex login`, and saves the new login.
+
+   ```sh
+   gpt-switch add -a personal
+   ```
+
+4. Launch the interactive zero-flicker TUI, switch directly by alias, or toggle back to the previous account.
+
+   ```sh
+   gpt-switch
+   gpt-switch -l zh
+   gpt-switch use work
+   gpt-switch -
+   ```
+
+5. Check keyring health, Codex store configuration, and vault integrity.
+
+   ```sh
+   gpt-switch doctor
+   ```
+
+## Commands
+
+| Command | Aliases | Action |
+| --- | --- | --- |
+| `gpt-switch` | none | Open the interactive zero-flicker TUI (`-l zh` for Chinese). |
+| `gpt-switch -` | none | Switch to the previously active account, or to the other account when two are saved. |
+| `gpt-switch use <query>` | `switch` | Activate a saved account by alias, unambiguous email, explicit ID, or `-`. |
+| `gpt-switch save` | none | Save or refresh the current active Codex credential into `gpt-switch-vault`. |
+| `gpt-switch add` | none | Archive the current session, clear the active slot, save a new `codex login`, and roll back if cancelled. |
+| `gpt-switch list` | `ls` | List saved accounts and mark the active session. |
+| `gpt-switch current` | `whoami`, `status` | Show active session identity, Codex store mode, storage location, and drift state. |
+| `gpt-switch rename <query> <new-alias>` | `mv` | Rename a saved alias in `accounts.json` without changing keyring secrets. |
+| `gpt-switch remove <query>` | `rm`, `delete` | Delete a saved account from `gpt-switch-vault` and `accounts.json`. Does not log out the active slot. |
+| `gpt-switch logout` | none | Sync or guard the active session, then clear the active Codex credential slot. |
+| `gpt-switch doctor` | none | Verify Node.js version, OS keyring, Codex store, `accounts.json`, vault integrity, and running processes. |
+
+`<query>` matches an alias first, then an email address if only one saved account uses that email. When multiple workspaces share an email, pass the alias or the explicit account ID (`chatgpt:<email>/<accountId>`). API key logins use `apikey:<fp16>`.
+
+## Flags
+
+| Flag | Commands | Effect |
+| --- | --- | --- |
+| `-l, --lang <en\|zh>` | All | Set CLI and TUI language to English or Simplified Chinese. |
+| `-a, --alias <name>` | `save`, `add` | Assign an explicit alias (1 to 64 chars, starts with alphanumeric, allows `.`, `_`, `@`, `+`, `-`). |
+| `-f, --force` | `use`, `add`, `logout`, `remove` | Bypass the process guard or skip the interactive removal prompt. |
+| `--discard-unsaved` | `use`, `add`, `logout` | Proceed without saving an active session that is not yet in `gpt-switch-vault`. |
+| `--restart-app` | `use` | Gracefully restart a running Codex desktop app after switching (no `SIGKILL`). |
+| `--json` | Subcommands | Write sanitized JSON to stdout. `add` still requires a terminal and sends prompts to stderr. |
+| `--no-color` | All | Disable ANSI colors and the terminal logo. |
+
+## Environment variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CODEX_HOME` | `~/.codex` | Override the Codex CLI home directory. |
+| `GPT_SWITCH_HOME` | `$CODEX_HOME/gpt-switch` | Override the metadata index and `.lock` directory. |
+| `GPT_SWITCH_CODEX_STORE` | Read from `$CODEX_HOME/config.toml` | Override Codex credential store mode (`file`, `keyring`, `auto`, or `ephemeral`). |
+| `GPT_SWITCH_MACOS_KEYCHAIN` | Default login keychain | Isolate macOS Keychain reads and writes to a custom keychain file during tests. |
+| `NO_COLOR` | Unset | Disable ANSI colors and the terminal logo when set. |
+| `REDUCED_MOTION` | Unset | Set `REDUCED_MOTION=1` to disable TUI motion effects. |
+
+## Credential storage and Codex modes
+
+### Vault and disk metadata
+
+`gpt-switch` splits secrets from metadata:
+
+- **OS keyring vault.** All saved account credentials live under service `gpt-switch-vault`. Payloads larger than 3400 UTF-8 bytes are base64-encoded and split across up to 32 chunks using a two-generation manifest (`gpt-switch-chunked:v2:<gen>:<count>:<sha256>`). Every read verifies the SHA-256 digest before returning the secret.
+- **Disk metadata index.** `$CODEX_HOME/gpt-switch/accounts.json` (or `$GPT_SWITCH_HOME/accounts.json`) stores only sanitized fields: `id`, `alias`, `authKind`, `authMode`, `email`, `planType`, `accountId`, masked `apiKeyHint`, SHA-256 `tokenFingerprint`, SHA-256 `payloadFingerprint`, and ISO timestamps. Writes are atomic with `0600` permissions under an exclusive `.lock` file, and `SECRET_LEAK_GUARD_RE` rejects token or API key patterns on both read and write.
+
+### Codex active store modes
+
+`gpt-switch` reads top-level `cli_auth_credentials_store` from `$CODEX_HOME/config.toml` (or `GPT_SWITCH_CODEX_STORE`) and adapts to all four Codex CLI modes:
+
+| Mode | Behavior |
+| --- | --- |
+| `file` (Codex `0.177.1` default) | Replaces `$CODEX_HOME/auth.json` atomically with mode `0600`. Preserves symlink targets and rejects hard-linked or read-only files. |
+| `keyring` | On macOS and Linux, reads and writes OS keyring service `Codex Auth` with account `cli\|<sha256(canonical_codex_home)[:16]>` over `stdin` (4080-byte line limit on macOS `/usr/bin/security -i`) and removes fallback `auth.json`. On Windows, Codex `keyring` mode uses Codex's encrypted `Secrets` store, so `gpt-switch` refuses it to avoid corruption. Set `file` or `auto` on Windows. |
+| `auto` | On macOS and Linux, reads `auth.json` only if the keyring entry is absent. After a failed keyring write, clears the stale entry before writing the file. Read or deletion errors stop the operation. Windows uses `auth.json`. |
+| `ephemeral` | Refused with an explicit error because in-memory credentials cannot be switched persistently. |
+
+File mode can update the target of an `auth.json` symlink. Operations that remove `auth.json`, including `add` and `logout`, refuse to unlink it.
+
+## Safe switching
+
+Every switch runs inside an exclusive `.lock` and follows these checks:
+
+1. Detects running `codex` CLI and `Codex.app` or `Codex.exe` processes. Active Codex processes do not hot-reload credentials mid-session, so `gpt-switch` blocks switching unless you confirm or pass `--force`.
+2. Blocks switching away from an unsaved active login unless you save it or pass `--discard-unsaved`.
+3. Auto-syncs refreshed `refresh_token` and `access_token` payloads back to `gpt-switch-vault` when the active session's `payloadFingerprint` has drifted since the last save.
+4. Verifies the target credential in `gpt-switch-vault` before writing, then reads back the active slot and checks its SHA-256 `payloadFingerprint`.
+5. Rolls back to the previous credential if write verification or index persistence fails, while leaving any concurrent third-party `codex login` intact.
+6. With `--restart-app`, closes the Codex desktop app gracefully within a 5-second timeout (`osascript` quit and `SIGTERM` on macOS, `SIGTERM` on Linux, `CloseMainWindow()` on Windows) and relaunches `Codex.app` on macOS.
+
+## Why there is no quota command
+
+`codex-cli 0.177.1` has no official offline or CLI command for checking plan usage or remaining quota. Reading quota would require making network requests to unofficial endpoints such as `chatgpt.com/backend-api`. `gpt-switch` omits quota checks to keep strict zero-network isolation.
+
+## Documentation and development
+
+- [Architecture and storage contracts](docs/architecture.md)
+- [Codex CLI compatibility notes](docs/codex-compatibility.md)
+- [Security policy](SECURITY.md)
+- [Coding standards](CODING_STANDARDS.md)
+
+### Try the CLI locally
+
+Run `pnpm demo` in the source directory. The Chinese TUI uses two simulated accounts, a temporary home, and an in-memory keyring. It cleans up on exit. Changing `CODEX_HOME` alone does not isolate the system vault.
+
+1. Check that `personal` is active. Press `1`, then Enter. The active account changes to `work`.
+2. Press `u` to return to `personal`.
+3. Press `a`. At the login prompt, press Esc without running `codex login`. Check that the TUI restores `personal`.
+4. Press `q` to exit.
+
+Run `node --test tests/cli-e2e.test.ts` to check the bundled CLI. On macOS, the tests use a disposable keychain. If Codex CLI is available, the tests use synthetic API keys to check `codex login status` after switching, switching back, and signing out.
+
+### Prepare a local release
+
+Run `pnpm release:prepare`. It runs `pnpm verify` and `pnpm dist:check` before packaging. It uploads nothing. If a source change invalidates the Formula, run `pnpm build && pnpm formula:sync` and retry.
+
+In `release/v<version>/`, the GitHub Release installers use `gpt-switch.mjs` and `SHA256SUMS.txt`. The npm package is `gpt-switch-<version>.tgz`. Run `shasum -a 256 -c SHA256SUMS.txt` in that directory. Both files should report `OK`.

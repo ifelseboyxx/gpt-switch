@@ -1,0 +1,216 @@
+<div align="center">
+
+<img src="assets/logo.png" width="84" alt="gpt-switch logo">
+
+# gpt-switch
+
+**在终端里一键切换 OpenAI Codex CLI 账号。**<br>
+工作和个人账号共用一个 <code>$CODEX_HOME</code>，已保存的凭据由系统密钥库保管。
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Zero Network](https://img.shields.io/badge/network-0%20requests-10B981)
+![Zero Runtime Deps](https://img.shields.io/badge/runtime%20deps-0-22D3EE)
+![OS Keyring](https://img.shields.io/badge/vault-OS%20Keyring-34D399)
+![Platform: macOS · Linux · Windows](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-lightgrey.svg)
+
+[安装](#安装) · [快速上手](#快速上手) · [命令一览](#命令一览) · [本地自测](#本地自测) · [English](README.md)
+
+<img src="assets/preview.zh-CN.png" width="100%" alt="gpt-switch 交互界面，当前账号为 work，光标选中 personal，底部显示切换结果和快捷键">
+<br>
+<sub>用方向键选择账号，按 <kbd>Enter</kbd> 切换，按 <kbd>u</kbd> 切回上一个账号。</sub>
+
+</div>
+
+## 安全与隔离约束
+
+`gpt-switch` 通过代码边界和静态检查保证以下行为：
+
+- 零运行时依赖。`package.json` 不声明 `dependencies`，打包后的 `dist/cli.mjs` 仅依赖 Node.js 内置模块。
+- 零网络请求。`scripts/validate-security.mts` 使用 `oxc-parser` 对 `src/` 做 AST 静态检查，禁止 `fetch()`、`node:http`、`node:https`、`node:http2`、`node:net`、`node:tls`、`node:dgram`、`node:dns`、`node:module`、非常量动态 `import()` 以及 OpenAI 远端 API 地址。
+- 无第三方 OAuth 客户端、无 API 代理、无后台额度轮询。所有登录均由官方 `codex login` 完成。
+- 磁盘不落盘明文备份。已保存账号凭据只存于 OS keyring 的 `gpt-switch-vault` 服务中，写入子进程时仅通过 `stdin` 传递。
+- 不强制终止进程。`src/` 禁止调用 `SIGKILL`、`pkill -9` 或 `taskkill /F`。
+
+## 运行要求
+
+- Node.js `^22.20.0 || >=24.0.0`
+- OpenAI Codex CLI（已基于 `codex-cli 0.177.1` 核验）
+- 可用的 OS keyring 后端：
+  - macOS 使用系统 Keychain（`/usr/bin/security`）。
+  - Linux 使用 Secret Service（`secret-tool`，Debian 和 Ubuntu 安装 `libsecret-tools`，Fedora 和 Arch 安装 `libsecret`）。
+  - Windows 使用 Windows Credential Manager（`powershell.exe` 调用 `advapi32.dll`）。
+
+## 安装
+
+### Homebrew（macOS 与 Linux）
+
+```sh
+brew install ifelseboyxx/tap/gpt-switch
+```
+
+### Shell 安装脚本（macOS 与 Linux）
+
+脚本会下载 GitHub Release 产物，对照 `SHA256SUMS.txt` 校验 SHA-256，随后安装到 `~/.local/bin/gpt-switch`。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/install.sh | sh
+```
+
+`scripts/install.sh` 支持以下选项：
+
+- `--version <vX.Y.Z>` 安装指定版本的 Release 标签。
+- `--bin-dir <dir>` 指定安装目录（也可通过 `GPT_SWITCH_BIN_DIR` 设置）。
+- `--from-main` 直接从 `main` 分支安装 `dist/cli.mjs`，跳过 `SHA256SUMS.txt` 校验。
+- `--local <file>` 从本地构建好的 `dist/cli.mjs` 安装。
+- `--uninstall` 卸载已安装的二进制文件。
+
+### PowerShell 安装脚本（Windows）
+
+脚本会校验 `SHA256SUMS.txt`，并将 `cli.mjs` 与 `gpt-switch.cmd` 安装到 `%LOCALAPPDATA%\gpt-switch`。
+
+```powershell
+irm https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/install.ps1 | iex
+```
+
+`scripts/install.ps1` 支持 `-Version <vX.Y.Z>`、`-InstallDir <dir>`、`-FromMain` 与 `-Uninstall`。
+
+### npm 或 pnpm 全局安装
+
+从 GitHub Release 安装，任选一条命令。
+
+```sh
+npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.1.0/gpt-switch-0.1.0.tgz
+pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.1.0/gpt-switch-0.1.0.tgz
+```
+
+## 快速上手
+
+1. 若当前尚未登录 Codex，先执行 `codex login`。
+2. 将当前激活账号归档到 OS keyring vault。
+
+   ```sh
+   gpt-switch save -a work
+   ```
+
+3. 添加第二个账号。`gpt-switch add` 会先备份当前账号并清空激活槽位，引导执行 `codex login`，再保存新登录。
+
+   ```sh
+   gpt-switch add -a personal
+   ```
+
+4. 启动无闪烁交互式 TUI、按别名直接切换，或切回上一个账号。
+
+   ```sh
+   gpt-switch
+   gpt-switch -l zh
+   gpt-switch use work
+   gpt-switch -
+   ```
+
+5. 检查密钥库状态、Codex 存储模式与 vault 完整性。
+
+   ```sh
+   gpt-switch doctor
+   ```
+
+## 命令一览
+
+| 命令 | 别名 | 说明 |
+| --- | --- | --- |
+| `gpt-switch` | 无 | 打开无闪烁交互式 TUI（加 `-l zh` 切换中文界面）。 |
+| `gpt-switch -` | 无 | 切回上一个激活账号；仅保存两个账号时直接切到另一个。 |
+| `gpt-switch use <query>` | `switch` | 按别名、唯一邮箱、显式账号 ID 或 `-` 切换激活账号。 |
+| `gpt-switch save` | 无 | 将当前激活的 Codex 凭据保存或刷新到 `gpt-switch-vault`。 |
+| `gpt-switch add` | 无 | 备份当前登录、清空激活槽位并保存新的 `codex login`，取消时自动回滚。 |
+| `gpt-switch list` | `ls` | 列出已保存账号并标记当前激活项。 |
+| `gpt-switch current` | `whoami`, `status` | 查看当前会话身份、Codex 存储模式、落位与令牌漂移状态。 |
+| `gpt-switch rename <query> <new-alias>` | `mv` | 仅在 `accounts.json` 中重命名别名，不改动密钥库凭据。 |
+| `gpt-switch remove <query>` | `rm`, `delete` | 从 `gpt-switch-vault` 和 `accounts.json` 移除账号，不登出当前激活槽位。 |
+| `gpt-switch logout` | 无 | 校验或同步当前会话后，清空 Codex 激活凭据槽位。 |
+| `gpt-switch doctor` | 无 | 检查 Node.js 版本、OS keyring、Codex 存储后端、`accounts.json`、vault 完整性与运行中进程。 |
+
+`<query>` 优先匹配别名；若同一邮箱仅对应一个已保存账号，也可直接传邮箱。同一邮箱关联多个 OpenAI workspace 时，请传别名或显式账号 ID（`chatgpt:<email>/<accountId>`）。API key 登录使用 `apikey:<fp16>`。
+
+## 常用参数
+
+| 参数 | 适用命令 | 作用 |
+| --- | --- | --- |
+| `-l, --lang <en\|zh>` | 全部 | 指定 CLI 与 TUI 语言（英文或简体中文）。 |
+| `-a, --alias <name>` | `save`, `add` | 显式指定账号别名（1 至 64 字符，字母或数字开头，允许 `.`、`_`、`@`、`+`、`-`）。 |
+| `-f, --force` | `use`, `add`, `logout`, `remove` | 忽略进程检测警告。在交互终端执行 `remove` 时跳过确认。 |
+| `--discard-unsaved` | `use`, `add`, `logout` | 跳过未保存会话拦截，直接覆盖或清空当前登录。 |
+| `--restart-app` | `use` | 切换后温和重启运行中的 Codex 桌面应用（不使用 `SIGKILL`）。 |
+| `--json` | 各子命令 | 将脱敏 JSON 写入标准输出。`add` 仍需交互终端，提示写入标准错误。 |
+| `--no-color` | 全部 | 禁用 ANSI 颜色和终端图标。 |
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `CODEX_HOME` | `~/.codex` | 覆盖 Codex CLI 主目录路径。 |
+| `GPT_SWITCH_HOME` | `$CODEX_HOME/gpt-switch` | 覆盖元数据索引与 `.lock` 锁文件目录。 |
+| `GPT_SWITCH_CODEX_STORE` | 读取 `$CODEX_HOME/config.toml` | 覆盖 Codex 凭据存储模式（`file`、`keyring`、`auto` 或 `ephemeral`）。 |
+| `GPT_SWITCH_MACOS_KEYCHAIN` | 系统默认登录钥匙串 | 测试时将 macOS Keychain 读写隔离到指定临时钥匙串文件。 |
+| `NO_COLOR` | 未设置 | 设置后禁用 ANSI 颜色和终端图标。 |
+| `REDUCED_MOTION` | 未设置 | 设为 `REDUCED_MOTION=1` 可关闭 TUI 动效。 |
+
+## 凭据存储与 Codex 模式
+
+### Vault 与本地元数据
+
+`gpt-switch` 严格分离凭据正文与元数据：
+
+- **OS keyring vault。** 全部已归档账号的原始凭据保存在 `gpt-switch-vault` 服务中。超过 3400 UTF-8 字节的载荷会转为 base64 并按最多 32 个分片写入，采用双代清单（`gpt-switch-chunked:v2:<gen>:<count>:<sha256>`）避免写入中断损坏旧数据，每次读取均校验 SHA-256。
+- **本地元数据索引。** `$CODEX_HOME/gpt-switch/accounts.json`（或 `$GPT_SWITCH_HOME/accounts.json`）只存脱敏字段，包括 `id`、`alias`、`authKind`、`authMode`、`email`、`planType`、`accountId`、脱敏后的 `apiKeyHint`、SHA-256 `tokenFingerprint`、SHA-256 `payloadFingerprint` 与 ISO 时间戳。写入在独占 `.lock` 下以 `0600` 权限原子替换，且读写两端均由 `SECRET_LEAK_GUARD_RE` 拦截令牌与密钥模式。
+
+### Codex 激活槽位模式
+
+`gpt-switch` 读取 `$CODEX_HOME/config.toml` 顶层的 `cli_auth_credentials_store`（或 `GPT_SWITCH_CODEX_STORE` 覆盖值），适配 Codex CLI 的四种模式：
+
+| 模式 | 行为 |
+| --- | --- |
+| `file`（Codex `0.177.1` 默认） | 以 `0600` 权限原子替换 `$CODEX_HOME/auth.json`，保留合法符号链接目标，拒绝硬链接与只读文件。 |
+| `keyring` | macOS 和 Linux 读写 OS keyring 服务 `Codex Auth`、账号 `cli\|<sha256(canonical_codex_home)[:16]>`，仅通过 `stdin` 传参（macOS `/usr/bin/security -i` 单行上限 4080 字节），并清理回退残留的 `auth.json`。Windows 下 Codex `keyring` 模式默认使用其内置加密 `Secrets` 存储，`gpt-switch` 会明确拒绝写入以免损坏数据，请在 Windows 使用 `file` 或 `auto` 模式。 |
+| `auto` | macOS 和 Linux 只在确认 keyring 条目不存在时读取 `auth.json`。写入 keyring 失败时，须先清除旧条目才能回退到文件。读取或清除失败会中止操作。Windows 直接使用 `auth.json`。 |
+| `ephemeral` | 凭据仅存于 Codex 进程内存，无法持久化切换，`gpt-switch` 会显式拒绝并报错。 |
+
+文件模式下可以通过符号链接更新 `auth.json`。需要删除 `auth.json` 的操作（包括 `add` 和 `logout`）遇到符号链接会停止。
+
+## 安全切换机制
+
+每次切换均在独占 `.lock` 内执行，包含以下保护：
+
+1. 探测运行中的 `codex` CLI 与 `Codex.app` 或 `Codex.exe`。运行中的 Codex 进程不会热加载新凭据，未确认且未传 `--force` 时拒绝覆盖。
+2. 当前登录尚未归档到 `gpt-switch-vault` 时拦截切换，避免丢失会话，除非先执行 `save` 或显式传入 `--discard-unsaved`。
+3. 若当前已保存账号的 `payloadFingerprint` 发生漂移（例如 Codex 已刷新 `refresh_token`），切换前先将新凭据回写到 `gpt-switch-vault` 并读回校验。
+4. 写入目标账号前校验其 vault 身份与指纹，写入后再次读回激活槽位校验 SHA-256 `payloadFingerprint`。
+5. 若写入校验或更新 `accounts.json` 失败，自动回滚至原凭据；若期间检测到第三方并发执行了 `codex login`，则保留新登录不覆盖。
+6. 指定 `--restart-app` 时，在 5 秒窗口内温和关闭桌面端（macOS 使用 `osascript` 退出与 `SIGTERM` 并重新打开 `Codex.app`，Linux 发送 `SIGTERM`，Windows 调用 `CloseMainWindow()`），不使用 `SIGKILL`。
+
+## 为什么不提供 quota 命令
+
+`codex-cli 0.177.1` 未提供官方的离线或 CLI 额度查询命令。查询剩余额度必须向 `chatgpt.com/backend-api` 等非公开接口发起网络请求，这与 `scripts/validate-security.mts` 强制校验的零网络约束冲突，因此 `gpt-switch` 不提供 `quota` 命令。
+
+## 文档与开发
+
+- [架构与存储契约](docs/architecture.md)
+- [Codex CLI 兼容性记录](docs/codex-compatibility.md)
+- [安全报告指引](SECURITY.md)
+- [代码规范](CODING_STANDARDS.md)
+
+### 本地自测
+
+在源码目录运行 `pnpm demo`。中文界面用两个模拟账号、临时目录和内存密钥库。退出后自动清理。仅修改 `CODEX_HOME` 不会隔离系统中的 `gpt-switch-vault`。
+
+1. 确认当前账号为 `personal`，按 `1` 选中 `work`，再按回车。当前账号应变为 `work`。
+2. 按 `u` 切回 `personal`。
+3. 按 `a`，等界面提示登录后直接按 `Esc`。演示时无需运行 `codex login`。确认界面显示已恢复 `personal`。
+4. 按 `q` 退出。
+
+运行 `node --test tests/cli-e2e.test.ts` 检查打包后的 CLI。macOS 使用临时钥匙串。检测到本机 Codex CLI 时，测试还会用模拟 API key 验证 `codex login status` 能跟随切换、切回和登出。
+
+### 在本地准备发行文件
+
+运行 `pnpm release:prepare`。命令依次执行 `pnpm verify`、`pnpm dist:check` 和打包，不会上传文件。若修改源码后 Formula 校验失败，先运行 `pnpm build && pnpm formula:sync`，再重新执行。
+
+`release/v<版本号>/` 中的 `gpt-switch.mjs` 和 `SHA256SUMS.txt` 供 GitHub Release 安装脚本使用。`gpt-switch-<版本号>.tgz` 为 npm 包。在该目录运行 `shasum -a 256 -c SHA256SUMS.txt`，两项均应显示 `OK`。

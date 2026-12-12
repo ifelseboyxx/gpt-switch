@@ -1,0 +1,264 @@
+import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
+import { describe, it } from 'node:test';
+
+import type { AccountRecord, ListAccountsResult } from '../../types.ts';
+import { detectTerminalLogoMode } from '../logo.ts';
+import { createTerminalSurface, isReducedMotion } from '../motion.ts';
+import { layoutTuiFrame, renderTuiFrame } from '../tui-view.ts';
+import type { TuiViewState } from '../tui-view.ts';
+import { stripAnsi, visibleLength } from '../ui-tokens.ts';
+
+function makeAccount(
+  alias: string,
+  options: {
+    readonly email?: string | null;
+    readonly planType?: string | null;
+    readonly authKind?: 'chatgpt' | 'apikey';
+    readonly apiKeyHint?: string | null;
+    readonly lastSwitchedAt?: string | null;
+  } = {},
+): AccountRecord {
+  const authKind = options.authKind ?? 'chatgpt';
+  const email = options.email === undefined ? `${alias}@example.com` : options.email;
+  return {
+    id: authKind === 'apikey' ? `apikey:${alias.padEnd(16, '0')}` : `chatgpt:${email ?? 'none'}/ws-${alias}`,
+    alias,
+    authKind,
+    authMode: authKind,
+    email,
+    planType: options.planType ?? null,
+    accountId: authKind === 'chatgpt' ? `ws-${alias}` : null,
+    apiKeyHint: options.apiKeyHint ?? null,
+    tokenFingerprint: 'a'.repeat(64),
+    payloadFingerprint: 'b'.repeat(64),
+    savedAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-08T00:00:00Z',
+    lastSwitchedAt: options.lastSwitchedAt ?? null,
+  };
+}
+
+function makeBaseState(overrides: Partial<TuiViewState> = {}): TuiViewState {
+  const work = makeAccount('work', {
+    email: 'alice.work@company.com',
+    planType: 'pro',
+    lastSwitchedAt: '2026-12-08T09:42:00Z',
+  });
+  const ci = makeAccount('ci', {
+    email: null,
+    authKind: 'apikey',
+    apiKeyHint: 'sk-...1234',
+    lastSwitchedAt: '2026-12-07T18:15:00Z',
+  });
+  const list: ListAccountsResult = {
+    accounts: [work, ci],
+    previousAccountId: ci.id,
+    status: {
+      signedIn: true,
+      storeMode: 'keyring',
+      activeLocation: 'keyring',
+      credential: {
+        kind: 'chatgpt',
+        authMode: 'chatgpt',
+        email: work.email,
+        planType: 'pro',
+        accountId: work.accountId,
+        userId: null,
+        apiKeyHint: null,
+        expiryMs: null,
+        lastRefresh: null,
+        hasRefreshToken: true,
+        tokenFingerprint: work.tokenFingerprint,
+        payloadFingerprint: work.payloadFingerprint,
+      },
+      matchedAccount: work,
+      unsaved: false,
+      tokenDrifted: false,
+    },
+  };
+  return {
+    list,
+    runningProcesses: [],
+    cursor: 1,
+    mode: { kind: 'idle' },
+    toast: null,
+    spinnerFrame: 0,
+    reducedMotion: false,
+    settledAccountId: null,
+    undoAlias: null,
+    suggestedSaveAlias: null,
+    nowMs: Date.parse('2026-12-08T09:46:00Z'),
+    ...overrides,
+  };
+}
+
+void describe('TUI view layout, Codex store chrome, and responsive clipping', () => {
+  void it('renders header with Codex store mode, plan badge, API key row, and hides irrelevant hints', () => {
+    const lines = renderTuiFrame(makeBaseState(), { columns: 96, rows: 24, color: false });
+    const text = lines.join('\n');
+    assert.equal(text.includes('◆ gpt-switch v0.1.0'), true);
+    assert.equal(text.includes('Zero-Network · OS Keyring Vault · Codex keyring'), true);
+    assert.equal(text.includes('alice.work@company.com [pro]'), true);
+    assert.equal(text.includes('API key (sk-...1234)'), true);
+    assert.equal(text.includes('Store   Codex keyring · active: keyring'), true);
+    assert.equal(text.includes('Notice'), false);
+    assert.equal(text.includes('[s] Save'), false);
+    assert.equal(text.includes('[u] Undo'), false);
+    assert.equal(text.includes('[Enter] Switch'), true);
+  });
+
+  void it('surfaces Undo, running Codex.app notice, and settled highlight when relevant', () => {
+    const base = makeBaseState();
+    const state = makeBaseState({
+      cursor: 0,
+      undoAlias: 'ci',
+      settledAccountId: base.list.accounts[0]?.id ?? null,
+      runningProcesses: [{ pid: 99, kind: 'codex-app', command: 'Codex' }],
+    });
+    const text = renderTuiFrame(state, { columns: 96, rows: 24, color: false }).join('\n');
+    assert.equal(text.includes('Codex.app running'), true);
+    assert.equal(text.includes('[u] Undo -> ci'), true);
+    assert.equal(text.includes('✓ active'), true);
+    assert.equal(text.includes('[Enter] Switch'), false);
+  });
+
+  void it('renders destructive remove drawer requiring [y] rather than Enter', () => {
+    const target = makeAccount('personal', { email: 'alice.dev@gmail.com' });
+    const enText = renderTuiFrame(makeBaseState({ mode: { kind: 'confirm-remove', target } }), {
+      columns: 88,
+      rows: 24,
+      color: false,
+    }).join('\n');
+    assert.equal(enText.includes('[y] Remove'), true);
+    assert.equal(enText.includes('[n / Esc] Keep'), true);
+    assert.equal(enText.includes('[Enter]'), false);
+
+    const zhText = renderTuiFrame(makeBaseState({ mode: { kind: 'confirm-remove', target } }), {
+      columns: 88,
+      rows: 24,
+      color: false,
+      locale: 'zh',
+    }).join('\n');
+    assert.equal(zhText.includes('[y] 删除'), true);
+    assert.equal(zhText.includes('[n / Esc] 保留'), true);
+    assert.equal(zhText.includes('[Enter]'), false);
+  });
+
+  void it('enforces narrow-terminal guard and clips all ANSI/CJK lines within viewport width', () => {
+    const tinyEn = layoutTuiFrame(makeBaseState(), { columns: 30, rows: 10, color: false, locale: 'en' });
+    assert.equal(tinyEn.interactive, false);
+    assert.equal(tinyEn.lines[0], 'Enlarge terminal');
+
+    const tinyZh = layoutTuiFrame(makeBaseState(), { columns: 50, rows: 4, color: false, locale: 'zh' });
+    assert.equal(tinyZh.interactive, false);
+    assert.equal(tinyZh.lines[0], '请放大终端');
+
+    const runningState = makeBaseState({
+      mode: {
+        kind: 'confirm-switch-running',
+        expectedActiveFingerprint: null,
+        target: makeAccount('ci', { email: null, authKind: 'apikey', apiKeyHint: 'sk-...1234' }),
+        processes: [{ pid: 99, kind: 'codex-app', command: 'Codex' }],
+        autoSaveUnsaved: false,
+        discardUnsaved: false,
+      },
+    });
+    for (const locale of ['en', 'zh'] as const) {
+      const lines = renderTuiFrame(runningState, { columns: 44, rows: 24, color: true, locale });
+      for (const line of lines) {
+        assert.ok(
+          visibleLength(line) <= 44,
+          `Expected <= 44 cols (${locale}), got ${visibleLength(line)}: ${stripAnsi(line)}`,
+        );
+      }
+    }
+  });
+});
+
+void describe('Terminal logo', () => {
+  void it('avoids graphics in plain output, CI, and multiplexers', () => {
+    const env = { TERM_PROGRAM: 'ghostty' };
+    assert.equal(detectTerminalLogoMode(true, env), 'kitty');
+    assert.equal(detectTerminalLogoMode(false, env), 'none');
+    assert.equal(detectTerminalLogoMode(true, { ...env, CI: 'true' }), 'none');
+    assert.equal(detectTerminalLogoMode(true, { ...env, TERM: 'dumb' }), 'none');
+    assert.equal(detectTerminalLogoMode(true, { ...env, TMUX: 'session' }), 'halfblock');
+    assert.equal(detectTerminalLogoMode(true, { COLORTERM: '24bit' }), 'halfblock');
+    assert.equal(detectTerminalLogoMode(true, {}), 'none');
+  });
+
+  void it('keeps the account list and controls visible when the graphical header cannot fit', () => {
+    const state = makeBaseState();
+    const viewport = { columns: 96, rows: 24, color: true, logoMode: 'kitty' } as const;
+    const wide = layoutTuiFrame(state, viewport);
+    assert.ok(wide.showKittyLogo);
+    assert.match(stripAnsi(wide.lines.join('\n')), /2 saved accounts/);
+    const blocks = layoutTuiFrame(state, { ...viewport, logoMode: 'iterm2', locale: 'zh' });
+    assert.equal(blocks.showKittyLogo, false);
+    assert.match(blocks.lines.join('\n'), /▀/);
+    assert.match(blocks.lines.join('\n'), /已保存 2 个账号/);
+    for (const overrides of [{ columns: 52 }, { rows: 10 }, { color: false }]) {
+      const small = layoutTuiFrame(state, { ...viewport, ...overrides });
+      assert.equal(small.showKittyLogo, false);
+      const text = stripAnsi(small.lines.join('\n'));
+      assert.match(text, /work/);
+      assert.match(text, /ci /);
+      assert.match(text, /Enter/);
+      assert.doesNotMatch(text, /saved accounts|▀/);
+    }
+    const accounts = Array.from({ length: 18 }, (_, i) => makeAccount('acct' + i));
+    const crowded = layoutTuiFrame({ ...state, list: { ...state.list, accounts } }, viewport);
+    assert.equal(crowded.showKittyLogo, false);
+    assert.match(stripAnsi(crowded.lines.join('\n')), /acct17/);
+  });
+
+  void it('uploads the PNG once across repaints and clears it on resize and exit', () => {
+    const stream = new PassThrough();
+    const writes: string[] = [];
+    stream.on('data', (chunk: Buffer) => writes.push(chunk.toString('utf8')));
+    const surface = createTerminalSurface(stream);
+    surface.enter();
+    surface.paint(['work'], true);
+    surface.paint(['personal'], true);
+    surface.paint(['personal'], false);
+    surface.paint(['work'], true);
+    surface.leave();
+    assert.ok(writes[1]?.includes('iVBORw0KGgo'));
+    assert.ok(writes[1]?.includes('a=p,'));
+    assert.equal(writes[2]?.includes('\x1b_G'), false);
+    assert.ok(writes[3]?.includes('a=d,d=I,'));
+    assert.ok(writes[4]?.includes('a=p,'));
+    assert.ok(writes[5]?.includes('a=d,d=I,'));
+  });
+});
+
+void describe('TerminalSurface DEC 2026 rendering and reduced motion', () => {
+  void it('uses alternate screen, DEC 2026 synchronized output, and skips duplicate frames', () => {
+    const stream = new PassThrough();
+    const writes: string[] = [];
+    stream.on('data', (chunk: Buffer) => writes.push(chunk.toString('utf8')));
+
+    const surface = createTerminalSurface(stream, { useAltScreen: true });
+    surface.enter();
+    surface.paint(['line 1', 'line 2']);
+    surface.paint(['line 1', 'line 2']);
+    surface.leave();
+
+    assert.equal(writes.length, 3);
+    assert.equal(writes[0]?.includes('\x1b[?1049h'), true);
+    assert.equal(writes[1]?.includes('\x1b[?2026h'), true);
+    assert.equal(writes[1]?.includes('\x1b[?2026l'), true);
+    assert.equal(writes[1]?.includes('\x1b[2J'), false);
+    assert.equal(writes[2]?.includes('\x1b[?1049l'), true);
+    assert.equal(writes[2]?.includes('\x1b[?25h'), true);
+  });
+
+  void it('respects REDUCED_MOTION, GPT_SWITCH_REDUCED_MOTION, CI, TERM=dumb, and --no-color', () => {
+    assert.equal(isReducedMotion({ REDUCED_MOTION: '1' }, true), true);
+    assert.equal(isReducedMotion({ GPT_SWITCH_REDUCED_MOTION: '1' }, true), true);
+    assert.equal(isReducedMotion({ CI: 'true' }, true), true);
+    assert.equal(isReducedMotion({ TERM: 'dumb' }, true), true);
+    assert.equal(isReducedMotion({}, false), true);
+    assert.equal(isReducedMotion({}, true), false);
+  });
+});

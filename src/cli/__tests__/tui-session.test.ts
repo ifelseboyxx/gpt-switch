@@ -1,0 +1,263 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+
+import { createCodexActiveStore } from '../../codex/active-store.ts';
+import { VAULT_KEYRING_SERVICE } from '../../core/constants.ts';
+import { createMemoryKeyring } from '../../keyring/memory.ts';
+import { createAccountSwitcherService } from '../../service/switcher.ts';
+import type { AccountSwitcherService, CliLocale, RunningProcessInfo } from '../../types.ts';
+import { runInteractiveTui } from '../tui.ts';
+import { makeFakeTtyStreams, makeTestChatGptSecret } from './tty.ts';
+
+interface Session {
+  readonly service: AccountSwitcherService;
+  readonly stdin: NodeJS.ReadStream;
+  readonly stdout: NodeJS.WriteStream;
+  readonly signIn: (name: string, planType?: string) => Promise<void>;
+  readonly resize: (columns: number, rows: number) => string;
+  readonly deleteBackup: (id: string) => Promise<boolean>;
+  readonly start: (locale?: CliLocale) => Promise<string>;
+  readonly press: (key: string) => Promise<string>;
+  readonly nextFrame: () => Promise<string>;
+  readonly openDesktop: () => void;
+  readonly openCli: () => void;
+  readonly clearProcesses: () => void;
+  readonly quit: (key?: string) => Promise<number>;
+}
+
+async function withSession(check: (session: Session) => Promise<void>): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gpt-switch-tui-session-'));
+  const codexHome = path.join(root, 'codex');
+  const switchHome = path.join(root, 'switch');
+  fs.mkdirSync(codexHome, { recursive: true });
+  const keyring = createMemoryKeyring();
+  const activeStore = createCodexActiveStore({ codexHome, mode: 'file', keyring, platform: 'darwin' });
+  let runningProcesses: readonly RunningProcessInfo[] = [];
+
+  const service = createAccountSwitcherService({
+    keyring,
+    activeStore,
+    codexHome,
+    switchHome,
+    platform: 'darwin',
+    detectProcesses: () => Promise.resolve(runningProcesses),
+    restartDesktopApp: () => Promise.resolve({ restarted: false, reason: 'Reopen Codex manually.' }),
+  });
+  const { input, output, stdin, stdout } = makeFakeTtyStreams();
+  let running: Promise<number> | undefined;
+  let frame = '';
+  output.on('data', (chunk: Buffer) => {
+    frame = chunk.toString('utf8');
+  });
+
+  try {
+    await check({
+      service,
+      stdin,
+      stdout,
+      openDesktop() {
+        runningProcesses = [{ kind: 'codex-app', pid: 123, command: 'Codex' }];
+      },
+      openCli() {
+        runningProcesses = [{ kind: 'codex-cli', pid: 456, command: 'codex' }];
+      },
+      clearProcesses() {
+        runningProcesses = [];
+      },
+      signIn: async (name, planType) => {
+        await activeStore.write(makeTestChatGptSecret(`${name}@example.com`, { accountId: `ws-${name}`, planType }));
+      },
+      resize(columns, rows) {
+        Object.assign(stdout, { columns, rows });
+        stdout.emit('resize');
+        return frame;
+      },
+      deleteBackup: (id) => keyring.delete(VAULT_KEYRING_SERVICE, id),
+      async start(locale = 'en') {
+        running = runInteractiveTui(service, { stdin, stdout, color: false, locale });
+        await setImmediate();
+        return frame;
+      },
+      async press(key) {
+        input.write(key);
+        await setImmediate();
+        return frame;
+      },
+      async nextFrame() {
+        await once(output, 'data', { signal: AbortSignal.timeout(5000) });
+        return frame;
+      },
+      async quit(key = 'q') {
+        const task = running;
+        running = undefined;
+        input.write(key);
+        return task !== undefined ? await task : 0;
+      },
+    });
+  } finally {
+    if (running !== undefined) {
+      input.write('\u0003');
+      await running;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+void describe('Interactive TUI session workflows', () => {
+  void it('navigates with arrows/jk/1-9, switches, undoes across renames, and renames/removes cleanly', () =>
+    withSession(async ({ signIn, service, start, press }) => {
+      await signIn('alice', 'pro');
+      await service.saveCurrentAccount({ alias: 'work' });
+      await signIn('bob', 'plus');
+      await service.saveCurrentAccount({ alias: 'personal' });
+
+      const initial = await start();
+      assert.match(initial, /›.*personal/);
+      assert.match(await press('k'), /›.*work/);
+      assert.match(await press('j'), /›.*personal/);
+      assert.match(await press('1'), /›.*work/);
+
+      const switched = await press('\r');
+      assert.match(switched, /Switched personal -> work/);
+      assert.match(switched, /Undo -> personal/);
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'work');
+
+      await press('2');
+      assert.match(await press('r'), /Rename "personal"/);
+      await press('home');
+      await press('\r');
+      assert.equal((await service.listAccounts()).accounts[1]?.alias, 'home');
+
+      await press('u');
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'home');
+
+      await press('1');
+      assert.match(await press('d'), /Remove "work/);
+      await press('y');
+      assert.deepEqual(
+        (await service.listAccounts()).accounts.map((a) => a.alias),
+        ['home'],
+      );
+    }));
+
+  void it('saves an external codex login on [s] without manual refresh', () =>
+    withSession(async ({ signIn, service, start, press }) => {
+      assert.match(await start(), /codex login/);
+      await signIn('first', 'plus');
+      assert.match(await press('s'), /Save <first@example\.com \[plus\]>/);
+      await press('\r');
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'first');
+    }));
+
+  void it('protects unsaved sessions and running Codex.app/CLI processes with confirmation drawers', () =>
+    withSession(async ({ signIn, service, start, press, openDesktop, openCli, clearProcesses, quit }) => {
+      await signIn('work');
+      await service.saveCurrentAccount({ alias: 'work' });
+      await signIn('unsaved');
+      await start();
+
+      assert.match(await press('\r'), /unsaved@example\.com -> work/);
+      await press('d');
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'work');
+      await quit('q');
+
+      await signIn('personal');
+      await service.saveCurrentAccount({ alias: 'personal' });
+      openDesktop();
+      await start();
+      await press('1');
+      const appPrompt = await press('\r');
+      assert.match(appPrompt, /Codex\.app is running/);
+      assert.match(appPrompt, /Switch & restart App/);
+      const appSwitched = await press('\r');
+      assert.match(appSwitched, /Reopen Codex manually/);
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'work');
+
+      openCli();
+      await press('2');
+      const cliPrompt = await press('\r');
+      assert.match(cliPrompt, /Codex CLI is running/);
+      assert.match(cliPrompt, /Switch anyway/);
+      await press('\u001b');
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'work');
+      clearProcesses();
+    }));
+
+  void it('runs 3-step guided add and handles Esc rollback vs keeping a new login', () =>
+    withSession(async ({ signIn, service, start, press, nextFrame }) => {
+      await signIn('first');
+      await service.saveCurrentAccount({ alias: 'first' });
+      await start();
+
+      const waiting = await press('a');
+      assert.match(waiting, /2\/3/);
+      assert.match(waiting, /codex login/);
+      assert.match(await press('\u001b'), /restored "first"/i);
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'first');
+
+      await press('a');
+      await signIn('second', 'pro');
+      const detected = await nextFrame();
+      assert.match(detected, /3\/3.*Detected <second@example\.com \[pro\]>/);
+      const cancelled = await press('\u001b');
+      assert.match(cancelled, /Kept the new login unsaved/i);
+      assert.equal((await service.getCurrentStatus()).credential?.email, 'second@example.com');
+
+      await press('a');
+      await signIn('third');
+      assert.match(await nextFrame(), /3\/3.*Detected <third@example\.com>/);
+      await press('team-3');
+      await press('\r');
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'team-3');
+    }));
+
+  void it('blocks destructive confirmations in narrow terminals and cleans up all listeners on quit and Ctrl+C', () =>
+    withSession(async ({ signIn, service, stdin, stdout, start, press, resize, quit }) => {
+      for (let i = 1; i <= 9; i += 1) {
+        await signIn(`user${i}`);
+        await service.saveCurrentAccount({ alias: `user${i}` });
+      }
+      resize(80, 12);
+      const initial = await start('zh');
+      assert.match(initial, /›.*user9/);
+      await press('d');
+      resize(28, 4);
+      await press('y');
+      assert.equal((await service.listAccounts()).accounts.length, 9);
+      resize(80, 12);
+      await press('\u001b');
+
+      assert.equal(await quit('q'), 0);
+      assert.equal(stdin.listenerCount('data'), 0);
+      assert.equal(stdout.listenerCount('resize'), 0);
+      assert.equal(stdin.isRaw, false);
+
+      await start('en');
+      assert.equal(stdin.listenerCount('data'), 1);
+      assert.equal(stdout.listenerCount('resize'), 1);
+      assert.equal(await quit('\u0003'), 0);
+      assert.equal(stdin.listenerCount('data'), 0);
+      assert.equal(stdout.listenerCount('resize'), 0);
+      assert.equal(stdin.isRaw, false);
+    }));
+
+  void it('keeps missing backup recovery commands copyable and actionable in Chinese', () =>
+    withSession(async ({ signIn, service, start, press, resize, deleteBackup }) => {
+      await signIn('work');
+      const saved = await service.saveCurrentAccount({ alias: 'work' });
+      await deleteBackup(saved.account.id);
+      await signIn('personal');
+      await service.saveCurrentAccount({ alias: 'personal' });
+      resize(48, 12);
+      await start('zh');
+      await press('1');
+      const failed = await press('\r');
+      assert.match(failed, /找不到.*work.*备份/);
+      assert.match(failed, /gpt-switch save/);
+    }));
+});

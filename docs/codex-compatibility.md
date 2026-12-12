@@ -1,0 +1,18 @@
+# Codex CLI 兼容性记录
+
+2026-12-12 核查。本机版本为 `codex-cli 0.177.1`。以下结论区分公开契约与单个版本的实现。
+
+## 登录与存储
+
+- [官方认证说明](https://learn.chatgpt.com/docs/auth)列出四种凭据后端。`file` 在 Codex 主目录写明文凭据，`auto` 允许回退至文件，`keyring` 在操作系统凭据库不可用时失败，`ephemeral` 不提供跨进程持久化。管理员策略可能限制后端。`gpt-switch` 遵循选定的存储模式。`auto` 模式下，读取密钥库失败会中止操作，防止把不可读的登录误当成空槽。
+- [高级配置说明](https://learn.chatgpt.com/docs/config-file/config-advanced)将配置、会话记录等本地状态放在 `CODEX_HOME`。隔离主目录会连带隔离这部分状态。`gpt-switch` 在同一个主目录内切换凭据，因此账号共享本地历史、配置和技能。
+- [0.177.1 登录存储实现](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/login/src/auth/storage.rs)把主目录传给凭据后端。直接钥匙串后端用规范化路径区分记录，另有 Secrets 后端。`gpt-switch` 在 macOS 和 Linux 上直接适配该版本的钥匙串记录。账号备份按身份写入 `gpt-switch-vault`，仅切换主目录无法隔离备份。
+- [官方命令参考](https://learn.chatgpt.com/docs/developer-commands?surface=cli)说明 `codex login` 默认使用浏览器登录。仅在明确操作时委托官方客户端。`codex login status` 的成功退出码说明检测到凭据，不能据此证明订阅、额度、远端有效性或当前邮箱。帐户标签由用户确认。
+
+## 交互边界
+
+切换只更新本地凭据。正在运行的 Codex 会话仍沿用旧登录。需要登录时，用户在同一个 `CODEX_HOME` 下执行官方 `codex login`。`gpt-switch` 不会自行发起网络请求。
+
+## 本机基线
+
+`tests/cli-e2e.test.ts` 在 macOS 临时目录和临时钥匙串中测试多工作区切换。安装 Codex CLI 后，测试还会通过标准输入传入两把模拟 API key，在 `file` 模式下验证切换、切回和登出后的 `codex login status`。测试不使用真实账号或浏览器 OAuth。
