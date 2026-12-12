@@ -1,3 +1,11 @@
+## gpt-switch v0.2.0
+
+- Press `v` in the picker to check the active ChatGPT account's remaining quota and local reset times. Codex goes online only on request. Listing and switching stay offline.
+- Press `i` for full account details. The picker masks emails by default and labels the last switch. Press Enter on the active row to refresh or sync. Press `u` to switch back, with the same two-account fallback as `gpt-switch -`.
+- Enter at a running-app confirmation now switches without restarting. Use Shift+R to switch and restart the desktop app. Existing sessions keep their login until restarted.
+- Interactive switching and logout offer to save an unsaved login or cancel. Discard requires `--discard-unsaved`. Correct invalid aliases in place in the picker.
+- Existing account storage and command JSON formats are unchanged.
+
 ## gpt-switch v0.1.0
 
 Switch between work and personal Codex CLI accounts while keeping the same local history, settings and skills.

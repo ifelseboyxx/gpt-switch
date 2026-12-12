@@ -272,25 +272,29 @@ export function buildCurrentStatus(
   };
 }
 
+export function findSwitchBackTarget(
+  { accounts, previousAccountId }: Pick<AccountIndex, 'accounts' | 'previousAccountId'>,
+  active: AccountRecord | null,
+): AccountRecord | undefined {
+  const previous = accounts.find((acc) => acc.id === previousAccountId && acc.id !== active?.id);
+  if (previous !== undefined || accounts.length !== 2 || active === null) return previous;
+  return accounts.find((acc) => acc.id !== active.id);
+}
+
 export function resolveSwitchTarget(
   index: Pick<AccountIndex, 'accounts' | 'previousAccountId'>,
   active: AccountRecord | null,
   query: string,
 ): AccountRecord {
-  const { accounts, previousAccountId } = index;
   if (query.trim() === '-') {
-    const previous = accounts.find((acc) => acc.id === previousAccountId && acc.id !== active?.id);
+    const previous = findSwitchBackTarget(index, active);
     if (previous !== undefined) return previous;
-    if (accounts.length === 2 && active !== null) {
-      const other = accounts.find((acc) => acc.id !== active.id);
-      if (other !== undefined) return other;
-    }
     throw new AccountError(
       { code: 'no-previous' },
       'No previous account to switch back to yet. Run "gpt-switch list" to inspect saved accounts.',
     );
   }
-  return resolveSavedAccount(accounts, query);
+  return resolveSavedAccount(index.accounts, query);
 }
 
 export function resolveSavedAccount(accounts: readonly AccountRecord[], query: string): AccountRecord {

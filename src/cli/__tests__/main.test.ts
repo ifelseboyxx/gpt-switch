@@ -109,8 +109,9 @@ void describe('runCli end-to-end commands', () => {
 
     const help = await h.run(['--help']);
     assert.equal(help.code, 0);
-    assert.match(help.stdout, /gpt-switch v0\.1\.0/);
+    assert.ok(help.stdout.includes(`${APP_NAME} v${APP_VERSION}`));
     assert.match(help.stdout, /codex login/);
+    assert.match(help.stdout, /\[v\].*online/);
     assert.equal(help.stdout.includes('--quota'), false);
 
     const ver = await h.run(['--version']);
@@ -165,6 +166,9 @@ void describe('runCli end-to-end commands', () => {
     assert.match(listText.stdout, /alice@example\.com \[pro\]/);
     assert.match(listText.stdout, /API key \(sk-\.\.\.9876\)/);
     assert.match(listText.stdout, /Store: keyring \(active: keyring\)/);
+    assert.match(listText.stdout, /LAST SWITCHED/);
+    assert.doesNotMatch(listText.stdout, /AUTH/);
+    assert.match(listText.stdout, /● ci/);
 
     const listJson = await h.run(['list', '--json']);
     assert.equal(listJson.code, 0);
@@ -235,6 +239,102 @@ void describe('runCli end-to-end commands', () => {
     const logoutEmpty = await h.run(['logout']);
     assert.equal(logoutEmpty.code, 0);
     assert.match(logoutEmpty.stdout, /No active Codex session to clear/);
+  });
+
+  async function answerPrompt(h: ReturnType<typeof makeHarness>, argv: string[], answer: string) {
+    const { input, stdin, stdout } = makeFakeTtyStreams();
+    const stderr = new PassThrough();
+    let prompts = 0;
+    let text = '';
+    stdout.on('data', (chunk: Buffer) => {
+      text += chunk.toString();
+      if (!/\[y\/n\]/i.test(chunk.toString())) return;
+      prompts++;
+      setImmediate(() => input.write(prompts === 1 ? answer : 'n\r'));
+    });
+    stderr.on('data', (chunk: Buffer) => {
+      text += chunk.toString();
+    });
+    const code = await runCli([...argv, '--no-color'], {
+      stdin,
+      stdout,
+      stderr,
+      keyring: h.keyring,
+      service: h.service,
+    });
+    assert.equal(stdin.isRaw, false);
+    return { code, prompts, text };
+  }
+
+  void it('cancels unsaved switches and logouts without offering to discard the login', async (t) => {
+    const h = makeHarness(t);
+    await h.activeStore.write(makeTestChatGptSecret('work@example.com'));
+    await h.service.saveCurrentAccount({ alias: 'work' });
+    await h.activeStore.write(makeTestChatGptSecret('personal@example.com'));
+    const before = await h.service.listAccounts();
+    for (const argv of [['use', 'work'], ['logout']]) {
+      for (const key of ['n\r', '\u001b', '\u0003']) {
+        const { code, text, prompts } = await answerPrompt(h, argv, key);
+        assert.equal(code, 1);
+        assert.equal(prompts, 1);
+        assert.match(text, /cancelled/i);
+        assert.doesNotMatch(text, /discard/i);
+        assert.deepEqual(await h.service.listAccounts(), before);
+      }
+    }
+  });
+
+  void it('saves unsaved logins before switching or logging out on Enter', async (t) => {
+    const h = makeHarness(t);
+    await h.activeStore.write(makeTestChatGptSecret('work@example.com'));
+    await h.service.saveCurrentAccount({ alias: 'work' });
+    await h.activeStore.write(makeTestChatGptSecret('personal@example.com'));
+    const switched = await answerPrompt(h, ['use', 'work'], '\r');
+    assert.equal(switched.code, 0, switched.text);
+    assert.match(switched.text, /switch to "work"/);
+    assert.match(switched.text, /Auto-saved.*personal/);
+    assert.equal((await h.service.getCurrentStatus()).matchedAccount?.alias, 'work');
+    await h.activeStore.write(makeTestChatGptSecret('other@example.com'));
+    const logout = await answerPrompt(h, ['logout', '-l', 'zh'], '\r');
+    assert.equal(logout.code, 0, logout.text);
+    assert.match(logout.text, /已保存.*other/);
+    const list = await h.service.listAccounts();
+    assert.equal(list.status.signedIn, false);
+    assert.deepEqual(
+      list.accounts.map((a) => a.email),
+      ['work@example.com', 'personal@example.com', 'other@example.com'],
+    );
+    assert.match((await h.run(['list'])).stdout, /gpt-switch use work/);
+  });
+
+  void it('reports successful desktop restart and remaining CLI sessions separately', async (t) => {
+    const h = makeHarness(t);
+    await h.activeStore.write(makeTestChatGptSecret('work@example.com'));
+    await h.service.saveCurrentAccount({ alias: 'work' });
+    await h.activeStore.write(makeTestChatGptSecret('home@example.com'));
+    await h.service.saveCurrentAccount({ alias: 'home' });
+    h.setProcesses([
+      { pid: 1, kind: 'codex-cli', command: 'codex' },
+      { pid: 2, kind: 'codex-app', command: 'Codex' },
+    ]);
+    const result = await h.run(['use', 'work', '--force', '--restart-app']);
+    assert.equal(result.code, 0);
+    assert.match(result.stdout, /Switched home -> work/);
+    assert.match(result.stdout, /Restarted Codex.app/);
+    assert.match(result.stdout, /Restart Codex CLI/);
+    assert.doesNotMatch(result.stdout, /Restart Codex.app/);
+  });
+
+  void it('lets Esc cancel a running-process prompt before add can clear the login', async (t) => {
+    const h = makeHarness(t);
+    await h.activeStore.write(makeTestChatGptSecret('work@example.com'));
+    h.setProcesses([{ pid: 123, kind: 'codex-cli', command: 'codex' }]);
+    const before = await h.service.listAccounts();
+    const result = await answerPrompt(h, ['add'], '\u001b');
+    assert.equal(result.code, 1);
+    assert.match(result.text, /Codex CLI/);
+    assert.match(result.text, /cancelled/i);
+    assert.deepEqual(await h.service.listAccounts(), before);
   });
 
   void it('rejects extra targets before changing the active login or saved accounts', async (t) => {
@@ -352,8 +452,14 @@ void describe('runCli end-to-end commands', () => {
 
     const okStreams = makeFakeTtyStreams();
     const okOut: string[] = [];
-    okStreams.output.on('data', (c: Buffer) => okOut.push(c.toString('utf8')));
-    const okRun = runCli(['add', '--alias', 'second', '--no-color'], {
+    const replies = ['first', 'bad!', 'second'];
+    okStreams.output.on('data', (c: Buffer) => {
+      okOut.push(c.toString('utf8'));
+      if (!c.toString().includes('Alias [')) return;
+      const answer = replies.shift();
+      setImmediate(() => okStreams.input.write(answer === undefined ? '\u0003' : answer + '\r'));
+    });
+    const okRun = runCli(['add', '--no-color'], {
       stdin: okStreams.stdin,
       stdout: okStreams.stdout,
       stderr: new PassThrough(),
@@ -368,6 +474,8 @@ void describe('runCli end-to-end commands', () => {
       makeTestChatGptSecret('second@example.com', { accountId: 'ws-second', planType: 'plus' }),
     );
     assert.equal(await okRun, 0);
+    assert.equal(replies.length, 0);
+    assert.match(okOut.join(''), /already used/);
     assert.match(okOut.join(''), /Detected second@example\.com \[plus\]/);
     assert.match(okOut.join(''), /Saved second <second@example\.com> \[plus\]/);
   });

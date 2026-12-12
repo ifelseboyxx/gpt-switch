@@ -37,15 +37,13 @@ try {
     locale: 'zh',
     messages: {
       ...getTuiMessages('zh'),
-      headerBadgeWide: () => '· 本地演示 · 模拟账号 · 内存密钥库',
-      headerBadgeNarrow: () => '· 本地演示',
+      vaultSummary: (count) => `本地演示 · ${count} 个模拟账号`,
       guidedAddInstructions: '演示中无需登录。按 Esc 取消，检查原账号是否恢复。',
       emptySignIn: '按 q 退出，再运行 pnpm demo 重置演示。',
       footerWorking: '正在更新演示数据...',
       confirmRemoveTitle: (label) => `确认删除模拟账号 "${label}"？`,
       workingRemoving: (alias) => `正在删除模拟账号 "${alias}"...`,
       toastRemoved: (alias) => `已删除模拟账号 "${alias}"。`,
-      emptySignedInReady: (identity) => `可将 ${identity} 保存为模拟账号。`,
       workingSaving: '正在保存模拟账号...',
     },
   });

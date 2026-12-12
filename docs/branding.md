@@ -2,7 +2,7 @@
 
 Both READMEs display [the transparent icon](../assets/logo.png) at 84 px. The standalone CLI embeds a 144 px indexed PNG and a 12 × 12 pixel TrueColor version in [logo-data.ts](../src/cli/logo-data.ts).
 
-The [English](../assets/preview.png) and [Chinese](../assets/preview.zh-CN.png) covers show the same sample session. They use output from `layoutTuiFrame` at 98 columns and 24 rows with the Kitty layout, synthetic identities, and a styled terminal window. Refresh both images together when the displayed version or shortcuts change.
+The [English](../assets/preview.png) and [Chinese](../assets/preview.zh-CN.png) covers show the same sample session. They use output from `layoutTuiFrame` at 82 columns and 24 rows with the Kitty layout, synthetic identities and sample quota windows, and a styled terminal window. Refresh both images together when the displayed version or shortcuts change.
 
 ## Icon prompt
 

@@ -11,7 +11,7 @@ import { VAULT_KEYRING_SERVICE } from '../../core/constants.ts';
 import { createMemoryKeyring } from '../../keyring/memory.ts';
 import { createAccountSwitcherService } from '../../service/switcher.ts';
 import type { AccountSwitcherService, CliLocale, RunningProcessInfo } from '../../types.ts';
-import { runInteractiveTui } from '../tui.ts';
+import { runInteractiveTui, type TuiIo } from '../tui.ts';
 import { makeFakeTtyStreams, makeTestChatGptSecret } from './tty.ts';
 
 interface Session {
@@ -21,7 +21,7 @@ interface Session {
   readonly signIn: (name: string, planType?: string) => Promise<void>;
   readonly resize: (columns: number, rows: number) => string;
   readonly deleteBackup: (id: string) => Promise<boolean>;
-  readonly start: (locale?: CliLocale) => Promise<string>;
+  readonly start: (locale?: CliLocale, readQuota?: TuiIo['readQuota']) => Promise<string>;
   readonly press: (key: string) => Promise<string>;
   readonly nextFrame: () => Promise<string>;
   readonly openDesktop: () => void;
@@ -78,8 +78,8 @@ async function withSession(check: (session: Session) => Promise<void>): Promise<
         return frame;
       },
       deleteBackup: (id) => keyring.delete(VAULT_KEYRING_SERVICE, id),
-      async start(locale = 'en') {
-        running = runInteractiveTui(service, { stdin, stdout, color: false, locale });
+      async start(locale = 'en', readQuota) {
+        running = runInteractiveTui(service, { stdin, stdout, color: false, locale, readQuota });
         await setImmediate();
         return frame;
       },
@@ -124,7 +124,7 @@ void describe('Interactive TUI session workflows', () => {
 
       const switched = await press('\r');
       assert.match(switched, /Switched personal -> work/);
-      assert.match(switched, /Undo -> personal/);
+      assert.match(switched, /Switch back to personal/);
       assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'work');
 
       await press('2');
@@ -163,7 +163,10 @@ void describe('Interactive TUI session workflows', () => {
 
       assert.match(await press('\r'), /unsaved@example\.com -> work/);
       await press('d');
+      assert.equal((await service.getCurrentStatus()).unsaved, true);
+      await press('\r');
       assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'work');
+      assert.ok((await service.listAccounts()).accounts.some((a) => a.alias === 'unsaved'));
       await quit('q');
 
       await signIn('personal');
@@ -174,17 +177,22 @@ void describe('Interactive TUI session workflows', () => {
       const appPrompt = await press('\r');
       assert.match(appPrompt, /Codex\.app is running/);
       assert.match(appPrompt, /Switch & restart App/);
-      const appSwitched = await press('\r');
+      const switchedOnly = await press('\r');
+      assert.doesNotMatch(switchedOnly, /Reopen Codex manually/);
+      await press('3');
+      await press('\r');
+      const appSwitched = await press('R');
+      assert.match(appSwitched, /Switched work -> personal/);
       assert.match(appSwitched, /Reopen Codex manually/);
-      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'work');
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'personal');
 
       openCli();
-      await press('2');
+      await press('1');
       const cliPrompt = await press('\r');
       assert.match(cliPrompt, /Codex CLI is running/);
-      assert.match(cliPrompt, /Switch anyway/);
+      assert.match(cliPrompt, /\[Enter\] Switch only/);
       await press('\u001b');
-      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'work');
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'personal');
       clearProcesses();
     }));
 
@@ -259,5 +267,100 @@ void describe('Interactive TUI session workflows', () => {
       const failed = await press('\r');
       assert.match(failed, /找不到.*work.*备份/);
       assert.match(failed, /gpt-switch save/);
+    }));
+});
+
+void describe('Account context and reversible actions', () => {
+  void it('refreshes an externally changed login without switching back or retaining old hints', () =>
+    withSession(async ({ signIn, service, start, press }) => {
+      await signIn('personal');
+      await service.saveCurrentAccount({ alias: 'personal' });
+      await signIn('work');
+      await service.saveCurrentAccount({ alias: 'work' });
+      await start();
+      await signIn('personal');
+      const refreshed = await press('\r');
+      assert.match(refreshed, /● personal/);
+      assert.doesNotMatch(refreshed, /● work/);
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'personal');
+      assert.doesNotMatch(await press('2'), /refreshed/i);
+    }));
+
+  void it('keeps the input open for corrections and hides private details on Escape', () =>
+    withSession(async ({ signIn, service, start, press }) => {
+      await signIn('personal');
+      await service.saveCurrentAccount({ alias: 'home' });
+      assert.doesNotMatch(await start(), /personal@example/);
+      assert.match(await press('i'), /personal@example/);
+      assert.doesNotMatch(await press('\u001b'), /personal@example/);
+      await press('r');
+      await press('name!');
+      assert.match(await press('\r'), /name!/);
+      await press('\u007f');
+      await press('\r');
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'name');
+    }));
+
+  void it('preserves the selected account through failure and cancels an in-flight retry on switch back', () =>
+    withSession(async ({ signIn, service, start, press }) => {
+      await signIn('work');
+      await service.saveCurrentAccount({ alias: 'work' });
+      await signIn('home');
+      await service.saveCurrentAccount({ alias: 'home' });
+      const calls: AbortSignal[] = [];
+      const initial = await start('en', async (_credential, _home, _env, signal) => {
+        calls.push(signal);
+        if (calls.length === 1) throw new Error('private error text');
+        await once(signal, 'abort');
+        return [{ minutes: 300, remainingPercent: 99, resetsAtMs: null }];
+      });
+      assert.match(initial, /Switch back to work/);
+      const failed = await press('v');
+      assert.match(failed, /Retry/);
+      assert.doesNotMatch(failed, /private error text/);
+      assert.match(await press('v'), /Checking/);
+      const switched = await press('u');
+      assert.ok(calls[1]?.aborted);
+      assert.match(switched, /● work/);
+      assert.doesNotMatch(switched, /99%|Retry/);
+    }));
+
+  void it('makes quota opt-in, cancellable and bound to the active login, independent of the cursor', () =>
+    withSession(async ({ signIn, service, start, press }) => {
+      await signIn('first');
+      await service.saveCurrentAccount({ alias: 'first' });
+      await signIn('second');
+      await service.saveCurrentAccount({ alias: 'second' });
+      const queries: AbortSignal[] = [];
+      const window = { minutes: 300, remainingPercent: 62, resetsAtMs: null };
+      let finish: () => void = () => assert.fail('missing pending request');
+      const initial = await start('zh', async (credential, _home, _env, signal) => {
+        assert.equal(credential.email, 'second@example.com');
+        queries.push(signal);
+        if (queries.length !== 2)
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+        return [window];
+      });
+      assert.match(initial, /Codex 联网/);
+      await press('1');
+      assert.equal(queries.length, 0);
+      assert.match(await press('v'), /查询中|正在查询/);
+      await press('v');
+      assert.ok(queries[0]?.aborted);
+      finish();
+      await setImmediate();
+      const shown = await press('v');
+      assert.match(shown, /5 小时.*62%/);
+      assert.doesNotMatch(shown, /周额度/);
+      assert.doesNotMatch(await press('\u001b'), /62%/);
+      await press('v');
+      await signIn('first');
+      finish();
+      await setImmediate();
+      const frame = await press('2');
+      assert.doesNotMatch(frame, /62%/);
+      assert.match(frame, /● first/);
     }));
 });

@@ -23,7 +23,7 @@ Repository guidance for automated agents working in `gpt-switch`.
 ## Non-Negotiable Invariants
 
 1. Zero runtime dependencies (`dependencies` in `package.json` must remain omitted or empty `{}`).
-2. Zero network modules, zero `fetch()`, zero remote OpenAI API calls, and zero `SIGKILL` in `src/`.
+2. Zero network modules, zero `fetch()`, zero direct remote OpenAI API calls, and zero `SIGKILL` in `src/`. Only an explicit quota keypress may start the official Codex App Server for online quota checks. Listing, switching and diagnostics stay offline.
 3. Never write raw credentials to `accounts.json`, logs, stdout, or stderr; never pass secrets in subprocess `argv`.
 4. Keep every source, script, and test file `<= 500` lines, LF-only, and free of pictographic emoji.
 5. Never touch the host user's real OS login keychain in tests; use `MemoryKeyring` or an isolated temporary keychain via `GPT_SWITCH_MACOS_KEYCHAIN`.

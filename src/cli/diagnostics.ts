@@ -77,6 +77,10 @@ function chineseAccountMessage(error: AccountError): string {
   }
 }
 
+export function isAliasInputError(err: unknown): boolean {
+  return err instanceof AliasValidationError || (err instanceof AccountError && err.issue.code === 'alias-conflict');
+}
+
 export function formatDiagnostic(err: unknown, fallback: string, locale: CliLocale): string {
   let message = err instanceof Error ? err.message : typeof err === 'string' ? err : fallback;
   if (locale === 'zh') {

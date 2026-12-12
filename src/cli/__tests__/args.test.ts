@@ -93,7 +93,7 @@ void describe('parseCliArgs', () => {
     }
   });
 
-  void it('rejects quota commands and --quota flag under zero-network invariant', () => {
+  void it('keeps quota checks exclusive to explicit TUI actions', () => {
     assert.throws(() => parseCliArgs(['quota']), /Unknown command/);
     assert.throws(() => parseCliArgs(['usage']), /Unknown command/);
     assert.throws(() => parseCliArgs(['current', '--quota']), /Unknown flag/);

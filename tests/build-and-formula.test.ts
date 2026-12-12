@@ -40,7 +40,7 @@ void describe('build artifacts, Formula parity, and security guardrails', () => 
     assert.throws(() => renderHomebrewFormula('0.1.0', 'not-a-sha'), /64 lowercase hex/i);
   });
 
-  void it('passes zero-network and layer checks on real src/ and rejects violations in isolated fixtures', () => {
+  void it('passes network API and layer checks on real src/ and rejects violations in isolated fixtures', () => {
     assert.deepEqual(validateSecurityAndArchitecture(ROOT_DIR), []);
 
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gpt-switch-sec-'));

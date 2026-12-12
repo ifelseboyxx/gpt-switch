@@ -53,11 +53,16 @@ export function formatSwitchPhaseText(phase: SwitchProgressPhase, detail?: strin
 
 export interface TuiMessages {
   readonly vaultSummary: (count: number) => string;
-  readonly headerBadgeWide: (mode: CodexStoreMode) => string;
-  readonly headerBadgeNarrow: (mode: CodexStoreMode) => string;
+  readonly labelAccount: string;
+  readonly labelLogin: string;
+  readonly labelLastSwitch: string;
+  readonly labelWorkspace: string;
+  readonly footerDetails: string;
+  readonly footerHide: string;
+  readonly footerEmptyAdd: string;
+  readonly footerCheck: string;
   readonly labelActive: string;
   readonly labelStore: string;
-  readonly labelNotice: string;
   readonly storeStrip: (mode: CodexStoreMode, location: CodexActiveLocation) => string;
   readonly unknownAccount: string;
   readonly activeSessionFallback: string;
@@ -66,15 +71,12 @@ export interface TuiMessages {
   readonly previousAccountFallback: string;
   readonly noneAccount: string;
   readonly tagRefreshedAutoSync: string;
-  readonly tagVaulted: string;
   readonly tagUnsaved: string;
   readonly notSignedIn: string;
   readonly processBoth: string;
   readonly processProbeUnknown: string;
   readonly processRunning: (procLabel: string) => string;
-  readonly emptySignedInReady: (identity: string) => string;
   readonly emptySignedInSaveHint: (aliasHint: string) => string;
-  readonly emptyNoAccounts: string;
   readonly emptySignIn: string;
   readonly settledActive: string;
   readonly confirmRemoveTitle: (label: string) => string;
@@ -110,7 +112,6 @@ export interface TuiMessages {
   readonly footerSync: string;
   readonly footerSave: string;
   readonly footerUndo: (alias: string) => string;
-  readonly footerUndoCompact: string;
   readonly footerRename: string;
   readonly footerRemove: string;
   readonly renameTitle: (alias: string) => string;
@@ -121,9 +122,7 @@ export interface TuiMessages {
   readonly toastRefreshedStatus: string;
   readonly workingSwitching: (alias: string) => string;
   readonly toastSyncedRefreshed: (alias: string) => string;
-  readonly toastAlreadyActive: (alias: string) => string;
   readonly toastSwitched: (fromAlias: string, targetIdentity: string) => string;
-  readonly toastWrittenLocation: (location: CodexActiveLocation) => string;
   readonly toastAutoSaved: (alias: string) => string;
   readonly toastSynced: (alias: string) => string;
   readonly toastRestartedApp: string;
@@ -144,13 +143,31 @@ export interface TuiMessages {
   readonly switchPhase: (phase: SwitchProgressPhase, detail?: string) => string;
 }
 
+export function formatProcessSummary(
+  procs: readonly RunningProcessInfo[],
+  t: TuiMessages,
+  probeFailed?: boolean,
+): string {
+  if (probeFailed === true) return t.processProbeUnknown;
+  const hasApp = procs.some((p) => p.kind === 'codex-app');
+  const hasCli = procs.some((p) => p.kind === 'codex-cli');
+  if (hasApp && hasCli) return t.processBoth;
+  if (hasApp) return 'Codex.app';
+  return 'Codex CLI';
+}
+
 const EN_TUI: TuiMessages = {
+  labelAccount: 'Account',
+  labelLogin: 'Login',
+  labelLastSwitch: 'Last switch',
+  labelWorkspace: 'Workspace',
+  footerDetails: '[i] Details',
+  footerHide: '[i/Esc] Hide',
+  footerEmptyAdd: '[Enter/a] Add',
+  footerCheck: '[Enter] Refresh',
   vaultSummary: (count) => `${count} saved account${count === 1 ? '' : 's'}`,
-  headerBadgeWide: (mode) => `${GLYPH.dot} Zero-Network ${GLYPH.dot} OS Keyring Vault ${GLYPH.dot} Codex ${mode}`,
-  headerBadgeNarrow: (mode) => `${GLYPH.dot} OS Keyring ${GLYPH.dot} ${mode}`,
   labelActive: 'Active  ',
   labelStore: 'Store   ',
-  labelNotice: 'Notice  ',
   storeStrip: (mode, location) => `Codex ${mode} ${GLYPH.dot} active: ${formatActiveLocationLabel(location, 'en')}`,
   unknownAccount: '(unknown account)',
   activeSessionFallback: 'active session',
@@ -159,24 +176,21 @@ const EN_TUI: TuiMessages = {
   previousAccountFallback: 'previous account',
   noneAccount: 'none',
   tagRefreshedAutoSync: ` ${GLYPH.dot} refreshed (auto-syncs)`,
-  tagVaulted: ` ${GLYPH.dot} vaulted`,
   tagUnsaved: 'Unsaved',
   notSignedIn: 'Not signed in',
   processBoth: 'Codex.app & Codex CLI',
   processProbeUnknown: 'Codex process status unknown',
-  processRunning: (procLabel) => `${procLabel} running`,
-  emptySignedInReady: (identity) => `Ready to save ${identity} into OS keyring vault.`,
-  emptySignedInSaveHint: (aliasHint) => `Press [s] or Enter, then confirm "${aliasHint}"`,
-  emptyNoAccounts: 'No saved accounts yet.',
-  emptySignIn: 'Run "codex login" in another terminal, then press [s] to save.',
+  processRunning: (procLabel) => `Restart ${procLabel} after switching.`,
+  emptySignedInSaveHint: (aliasHint) => `Press Enter to save as "${aliasHint}" or choose another alias.`,
+  emptySignIn: 'Press Enter to add an account, or run "codex login" and press [r] to refresh.',
   settledActive: 'active',
   confirmRemoveTitle: (label) => `Remove "${label}" from OS keyring vault?`,
   confirmRemoveHint: 'Your active Codex login will stay signed in.',
   confirmUnsavedTitle: 'Current Codex login is unsaved.',
-  footerUnsaved: (alias) => `[Enter] Save as "${alias}" & switch  [d] Discard & switch  [Esc] Cancel`,
-  confirmRunningTitle: (procLabel) => `${procLabel} is running`,
-  confirmRunningHint: '(keeps old session until restarted)',
-  confirmAddRunningHint: '(guided add clears the active Codex slot while waiting)',
+  footerUnsaved: (alias) => `[Enter] Save as "${alias}" & switch  [Esc] Cancel`,
+  confirmRunningTitle: (procLabel) => `${procLabel} is running.`,
+  confirmRunningHint: 'Existing sessions keep their login until restarted.',
+  confirmAddRunningHint: 'Adding an account temporarily clears the current login.',
   guidedAddTitle: '2/3  Waiting for a new login',
   guidedAddAutoSaved: (alias) => `Auto-saved "${alias}" before clearing active slot.`,
   guidedAddBackedUp: (label) => `Backed up "${label}" before clearing active slot.`,
@@ -188,12 +202,12 @@ const EN_TUI: TuiMessages = {
   footerInput: '[Enter] Confirm  [Esc] Cancel',
   footerRemoveConfirm: '[y] Remove',
   footerRemoveKeep: '[n / Esc] Keep',
-  footerRunningApp: '[Enter] Switch & restart App  [s] Switch only  [Esc] Cancel',
-  footerRunningCli: '[Enter] Switch anyway  [Esc] Cancel',
+  footerRunningApp: '[Enter] Switch only  [Shift+R] Switch & restart App  [Esc] Cancel',
+  footerRunningCli: '[Enter] Switch only  [Esc] Cancel',
   footerAddRunning: '[Enter] Continue add  [Esc] Cancel',
   footerGuidedCancel: (previousLabel) =>
     `[Esc] Cancel${previousLabel !== null ? ` & try to restore "${previousLabel}"` : ''}`,
-  footerWorking: 'Working safely inside OS keyring vault...',
+  footerWorking: 'Working...',
   footerEmptySave: '[Enter] Save',
   footerAdd: '[a] Add',
   footerRefresh: '[r] Refresh',
@@ -203,8 +217,7 @@ const EN_TUI: TuiMessages = {
   footerSwitch: '[Enter] Switch',
   footerSync: '[Enter] Sync',
   footerSave: '[s] Save',
-  footerUndo: (alias) => `[u] Undo -> ${alias}`,
-  footerUndoCompact: '[u] Undo',
+  footerUndo: (alias) => `[u] Switch back to ${alias}`,
   footerRename: '[r] Rename',
   footerRemove: '[d] Remove',
   renameTitle: (alias) => `Rename "${alias}"`,
@@ -215,9 +228,7 @@ const EN_TUI: TuiMessages = {
   toastRefreshedStatus: 'Refreshed Codex credential status.',
   workingSwitching: (alias) => `Switching to "${alias}"...`,
   toastSyncedRefreshed: (alias) => `Synced refreshed credential for "${alias}".`,
-  toastAlreadyActive: (alias) => `"${alias}" is already active.`,
   toastSwitched: (fromAlias, targetIdentity) => `Switched ${fromAlias} ${GLYPH.arrow} ${targetIdentity}`,
-  toastWrittenLocation: (location) => `via ${formatActiveLocationLabel(location, 'en')}`,
   toastAutoSaved: (alias) => `auto-saved "${alias}"`,
   toastSynced: (alias) => `synced "${alias}"`,
   toastRestartedApp: 'restarted App',
@@ -257,12 +268,17 @@ const EN_TUI: TuiMessages = {
 };
 
 const ZH_TUI: TuiMessages = {
+  labelAccount: '账号',
+  labelLogin: '登录身份',
+  labelLastSwitch: '上次切入',
+  labelWorkspace: '工作区',
+  footerDetails: '[i] 详情',
+  footerHide: '[i/Esc] 收起',
+  footerEmptyAdd: '[Enter/a] 添加',
+  footerCheck: '[Enter] 刷新',
   vaultSummary: (count) => `已保存 ${count} 个账号`,
-  headerBadgeWide: (mode) => `${GLYPH.dot} 零网络请求 ${GLYPH.dot} 系统钥匙串 Vault ${GLYPH.dot} Codex ${mode}`,
-  headerBadgeNarrow: (mode) => `${GLYPH.dot} 系统钥匙串 ${GLYPH.dot} ${mode}`,
   labelActive: '当前  ',
   labelStore: '存储  ',
-  labelNotice: '提示  ',
   storeStrip: (mode, location) => `Codex ${mode} ${GLYPH.dot} 活跃槽: ${formatActiveLocationLabel(location, 'zh')}`,
   unknownAccount: '(未知账号)',
   activeSessionFallback: '当前会话',
@@ -271,24 +287,21 @@ const ZH_TUI: TuiMessages = {
   previousAccountFallback: '原账号',
   noneAccount: '无',
   tagRefreshedAutoSync: ` ${GLYPH.dot} 已刷新（切号自动同步）`,
-  tagVaulted: ` ${GLYPH.dot} 已保存`,
   tagUnsaved: '未保存',
   notSignedIn: '未登录',
   processBoth: 'Codex.app 与 Codex CLI',
   processProbeUnknown: '无法确认 Codex 进程状态',
-  processRunning: (procLabel) => `${procLabel} 运行中`,
-  emptySignedInReady: (identity) => `已检测到当前会话 ${identity}，可直接存入系统钥匙串 Vault。`,
-  emptySignedInSaveHint: (aliasHint) => `按 [s] 或 Enter，再确认别名 "${aliasHint}"`,
-  emptyNoAccounts: '暂无已保存账号。',
-  emptySignIn: '请在另一个终端运行 "codex login"，再按 [s] 保存。',
+  processRunning: (procLabel) => `切换后请重启 ${procLabel}。`,
+  emptySignedInSaveHint: (aliasHint) => `按 Enter 保存为 "${aliasHint}"，也可修改别名。`,
+  emptySignIn: '按 Enter 添加账号，或运行 "codex login" 后按 [r] 刷新。',
   settledActive: '当前活跃',
   confirmRemoveTitle: (label) => `确认从系统钥匙串 Vault 删除 "${label}"？`,
   confirmRemoveHint: '只删除备份，当前 Codex 登录态不受影响。',
   confirmUnsavedTitle: '当前 Codex 登录尚未保存。',
-  footerUnsaved: (alias) => `[Enter] 保存为 "${alias}" 并切换  [d] 放弃并切换  [Esc] 取消`,
+  footerUnsaved: (alias) => `[Enter] 保存为 "${alias}" 并切换  [Esc] 取消`,
   confirmRunningTitle: (procLabel) => `${procLabel} 正在运行`,
-  confirmRunningHint: '（重启前仍沿用旧会话）',
-  confirmAddRunningHint: '（引导添加期间会暂时清空当前活跃凭据槽）',
+  confirmRunningHint: '，已有会话重启后生效。',
+  confirmAddRunningHint: '，添加期间会暂时清空本机登录。',
   guidedAddTitle: '2/3  等待新账号登录',
   guidedAddAutoSaved: (alias) => `已自动保存原账号 "${alias}"。`,
   guidedAddBackedUp: (label) => `已备份原账号 "${label}"。`,
@@ -300,11 +313,11 @@ const ZH_TUI: TuiMessages = {
   footerInput: '[Enter] 确认  [Esc] 取消',
   footerRemoveConfirm: '[y] 删除',
   footerRemoveKeep: '[n / Esc] 保留',
-  footerRunningApp: '[Enter] 切换并重启 App  [s] 仅切换  [Esc] 取消',
-  footerRunningCli: '[Enter] 仍要切换  [Esc] 取消',
+  footerRunningApp: '[Enter] 仅切换  [Shift+R] 切换并重启 App  [Esc] 取消',
+  footerRunningCli: '[Enter] 仅切换  [Esc] 取消',
   footerAddRunning: '[Enter] 仍要继续  [Esc] 取消',
   footerGuidedCancel: (previousLabel) => `[Esc] 取消${previousLabel !== null ? `并尝试恢复 "${previousLabel}"` : ''}`,
-  footerWorking: '正在安全操作系统钥匙串 Vault...',
+  footerWorking: '处理中...',
   footerEmptySave: '[Enter] 保存',
   footerAdd: '[a] 添加',
   footerRefresh: '[r] 刷新',
@@ -314,8 +327,7 @@ const ZH_TUI: TuiMessages = {
   footerSwitch: '[Enter] 切换',
   footerSync: '[Enter] 同步',
   footerSave: '[s] 保存',
-  footerUndo: (alias) => `[u] 撤销 -> ${alias}`,
-  footerUndoCompact: '[u] 撤销',
+  footerUndo: (alias) => `[u] 切回 ${alias}`,
   footerRename: '[r] 重命名',
   footerRemove: '[d] 删除',
   renameTitle: (alias) => `重命名 "${alias}"`,
@@ -326,9 +338,7 @@ const ZH_TUI: TuiMessages = {
   toastRefreshedStatus: '已刷新 Codex 凭据状态。',
   workingSwitching: (alias) => `正在切换到 "${alias}"...`,
   toastSyncedRefreshed: (alias) => `已同步 "${alias}" 刷新后的凭据。`,
-  toastAlreadyActive: (alias) => `"${alias}" 已是当前活跃账号。`,
   toastSwitched: (fromAlias, targetIdentity) => `已切换 ${fromAlias} ${GLYPH.arrow} ${targetIdentity}`,
-  toastWrittenLocation: (location) => `写入 ${formatActiveLocationLabel(location, 'zh')}`,
   toastAutoSaved: (alias) => `已自动保存 "${alias}"`,
   toastSynced: (alias) => `已同步 "${alias}"`,
   toastRestartedApp: '已重启 App',
@@ -359,7 +369,7 @@ const ZH_TUI: TuiMessages = {
       case 'verifying':
         return '正在回读校验摘要...';
       case 'restarting-app':
-        return '正在优雅重启 Codex 桌面端...';
+        return '正在重启 Codex 桌面端...';
     }
   },
 };

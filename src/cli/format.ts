@@ -12,7 +12,7 @@ import type {
   SwitchAccountResult,
 } from '../types.ts';
 import { getCliMessages } from './i18n-cli.ts';
-import { formatActiveLocationLabel, formatAppRestartReason } from './i18n.ts';
+import { formatActiveLocationLabel, formatAppRestartReason, formatProcessSummary, getTuiMessages } from './i18n.ts';
 import { doctorHeader, type TerminalLogoMode } from './logo.ts';
 import {
   GLYPH,
@@ -95,16 +95,14 @@ export function formatAccountList(
   const safeAccounts = accounts.map((a) => ({
     raw: a,
     alias: stripTerminalControlChars(a.alias),
-    identity: formatSessionIdentity(a, '-'),
-    auth: stripTerminalControlChars(a.authMode ?? a.authKind),
+    identity: formatSessionIdentity(a.id === activeId && status.credential !== null ? status.credential : a, '-'),
   }));
   const aliasWidth = Math.max(visibleLength(c.colAlias), 5, ...safeAccounts.map((a) => visibleLength(a.alias)));
   const idWidth = Math.max(visibleLength(c.colIdentity), 8, ...safeAccounts.map((a) => visibleLength(a.identity)));
-  const authWidth = Math.max(visibleLength(c.colAuth), 7, ...safeAccounts.map((a) => visibleLength(a.auth)));
 
   lines.push(
     muted(
-      `  ${padEndVisible(c.colAlias, aliasWidth)}  ${padEndVisible(c.colIdentity, idWidth)}  ${padEndVisible(c.colAuth, authWidth)}  ${c.colLastSwitched}`,
+      `  ${padEndVisible(c.colAlias, aliasWidth)}  ${padEndVisible(c.colIdentity, idWidth)}  ${c.colLastSwitched}`,
       style.color,
     ),
   );
@@ -115,15 +113,17 @@ export function formatAccountList(
     const aliasPadded = padEndVisible(item.alias, aliasWidth);
     const aliasText = isActive ? success(aliasPadded, style.color) : aliasPadded;
     const idText = padEndVisible(item.identity, idWidth);
-    const authText = muted(padEndVisible(item.auth, authWidth), style.color);
     const switchedText = muted(formatRelativeTime(acc.lastSwitchedAt, nowMs, locale), style.color);
-    lines.push(`${marker} ${aliasText}  ${idText}  ${authText}  ${switchedText}`);
+    lines.push(`${marker} ${aliasText}  ${idText}  ${switchedText}`);
   }
 
   lines.push('');
   lines.push(muted(c.storeLine(status.storeMode, status.activeLocation), style.color));
 
-  if (status.signedIn && status.unsaved && status.credential !== null) {
+  const first = safeAccounts[0];
+  if (!status.signedIn && first !== undefined) {
+    lines.push(c.listSignInHint(first.alias));
+  } else if (status.unsaved && status.credential !== null) {
     lines.push(
       `${warning(GLYPH.warn, style.color)} ${c.listUnsavedWarn(formatSessionIdentity(status.credential, c.unknownAccount))}`,
     );
@@ -167,8 +167,8 @@ export function formatSwitchResult(result: SwitchAccountResult, style: FormatSty
   const desktopHandled = result.appRestarted || result.appRestartReason !== undefined;
   const remaining = result.runningProcesses.filter((p) => !desktopHandled || p.kind !== 'codex-app');
   if (remaining.length > 0) {
-    const kinds = [...new Set(remaining.map((p) => p.kind))].join(', ');
-    lines.push(`  ${warning(GLYPH.warn, style.color)} ${c.switchRunningProcs(kinds)}`);
+    const t = getTuiMessages(locale);
+    lines.push(`  ${warning(GLYPH.warn, style.color)} ${t.processRunning(formatProcessSummary(remaining, t))}`);
   }
   return `${lines.join('\n')}\n`;
 }

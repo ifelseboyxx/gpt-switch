@@ -1,4 +1,5 @@
-import { APP_NAME, APP_VERSION } from '../core/constants.ts';
+import { readCodexQuota } from '../codex/quota.ts';
+import { APP_NAME, APP_VERSION, MACOS_KEYCHAIN_ENV } from '../core/constants.ts';
 import { createPlatformKeyring } from '../keyring/index.ts';
 import { runDoctor } from '../service/doctor.ts';
 import { resolveSavedAccount, resolveSwitchTarget } from '../service/guards.ts';
@@ -19,7 +20,7 @@ import {
 } from './format.ts';
 import { runCliGuidedAdd } from './guided-add.ts';
 import { getCliMessages } from './i18n-cli.ts';
-import { formatSwitchPhaseText, resolveCliLocale } from './i18n.ts';
+import { formatProcessSummary, formatSwitchPhaseText, getTuiMessages, resolveCliLocale } from './i18n.ts';
 import { detectTerminalLogoMode } from './logo.ts';
 import { createInlineSpinner, isReducedMotion } from './motion.ts';
 import { askYesNo } from './prompts.ts';
@@ -72,33 +73,36 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
         env,
       });
     const confirmProceed =
-      isTTY && !parsed.json
+      isTTY && (!parsed.json || parsed.command === 'add')
         ? async (prompt: SwitchGuardPrompt): Promise<boolean> => {
-            stdout.write(`${warning(GLYPH.warn, color)} ${c.guardPromptMessage(prompt)}\n`);
-            return askYesNo({ input: stdin, output: stdout }, c.promptContinueAnyway, false);
+            if (prompt.reason === 'unsaved-active') return false;
+            const t = getTuiMessages(locale);
+            const notice =
+              prompt.reason === 'process-probe-failed'
+                ? t.processProbeUnknown
+                : c.runningSessions(formatProcessSummary(prompt.processes ?? [], t));
+            interactiveOutput.write(`${warning(GLYPH.warn, color)} ${notice}\n`);
+            return askYesNo({ input: stdin, output: interactiveOutput }, c.promptContinueAnyway, false);
           }
         : undefined;
 
-    if (parsed.command === 'tui') {
-      if (isTTY && !parsed.json && typeof (stdin as NodeJS.ReadStream).setRawMode === 'function') {
-        return await runInteractiveTui(service, {
-          stdin: stdin as NodeJS.ReadStream,
-          stdout: stdout as NodeJS.WriteStream,
-          color,
-          env,
-          locale,
-        });
-      }
-      const list = await service.listAccounts();
-      if (parsed.json) {
-        writeJson(stdout, list);
-      } else {
-        stdout.write(formatAccountList(list.accounts, list.status, { color, locale }));
-      }
-      return 0;
+    if (
+      parsed.command === 'tui' &&
+      isTTY &&
+      !parsed.json &&
+      typeof (stdin as NodeJS.ReadStream).setRawMode === 'function'
+    ) {
+      return await runInteractiveTui(service, {
+        stdin: stdin as NodeJS.ReadStream,
+        stdout: stdout as NodeJS.WriteStream,
+        color,
+        env,
+        locale,
+        readQuota: env[MACOS_KEYCHAIN_ENV]?.trim() ? undefined : readCodexQuota,
+      });
     }
 
-    if (parsed.command === 'list') {
+    if (parsed.command === 'list' || parsed.command === 'tui') {
       const list = await service.listAccounts();
       if (parsed.json) {
         writeJson(stdout, list);
@@ -130,6 +134,7 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
     }
 
     if (parsed.command === 'add') {
+      if (confirmProceed === undefined) throw new Error(c.errAddRequiresTty);
       return await runCliGuidedAdd(service, stdin, interactiveOutput, {
         alias: parsed.alias ?? parsed.positionals[0],
         force: parsed.force,
@@ -137,48 +142,55 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
         jsonOutput: parsed.json ? stdout : undefined,
         color,
         reducedMotion,
-        interactive: isTTY,
+        confirmProceed,
         locale,
       });
     }
 
-    if (parsed.command === 'use') {
-      let target = parsed.positionals[0];
-      if (target === undefined) {
-        throw new Error(c.errMissingTargetUse);
-      }
+    if (parsed.command === 'use' || parsed.command === 'logout') {
+      let target = parsed.positionals[0] ?? '';
+      if (parsed.command === 'use' && target.trim().length === 0) throw new Error(c.errMissingTargetUse);
 
-      let expectedActiveFingerprint: string | undefined;
+      let expectedActiveFingerprint: string | null | undefined;
       let autoSaveUnsaved = false;
-      let discardUnsaved = parsed.discardUnsaved;
-      if (isTTY && !parsed.json && !discardUnsaved) {
+      if (isTTY && !parsed.json && !parsed.discardUnsaved) {
         const list = await service.listAccounts();
         const { status } = list;
-        if (status.signedIn && status.unsaved && status.credential !== null) {
-          target = resolveSwitchTarget(list, status.matchedAccount, target).id;
-          expectedActiveFingerprint = status.credential.payloadFingerprint;
+        expectedActiveFingerprint = status.credential?.payloadFingerprint ?? null;
+        if (status.unsaved && status.credential !== null) {
+          const destination =
+            parsed.command === 'use' ? resolveSwitchTarget(list, status.matchedAccount, target) : null;
           const identity = formatSessionIdentity(status.credential, c.currentSessionFallback);
-          const saveFirst = await askYesNo({ input: stdin, output: stdout }, c.promptSaveUnsavedSwitch(identity), true);
-          if (saveFirst) {
-            autoSaveUnsaved = true;
-          } else {
-            const discard = await askYesNo({ input: stdin, output: stdout }, c.promptDiscardUnsavedSwitch, false);
-            if (!discard) {
-              stdout.write(`${muted(GLYPH.dot, color)} ${c.switchCancelled}\n`);
-              return 1;
-            }
-            discardUnsaved = true;
+          const prompt =
+            destination === null
+              ? c.promptSaveUnsavedLogout(identity)
+              : c.promptSaveUnsavedSwitch(identity, destination.alias);
+          if (!(await askYesNo({ input: stdin, output: stdout }, prompt, true))) {
+            stdout.write(`${muted(GLYPH.dot, color)} ${c.cancelled}\n`);
+            return 1;
           }
+          if (destination !== null) target = destination.id;
+          autoSaveUnsaved = true;
         }
+      }
+
+      const options = {
+        force: parsed.force,
+        discardUnsaved: parsed.discardUnsaved,
+        autoSaveUnsaved,
+        expectedActiveFingerprint,
+      };
+      if (parsed.command === 'logout') {
+        const result = await service.logoutActiveAccount({ ...options, confirmProceed });
+        if (parsed.json) writeJson(stdout, result);
+        else stdout.write(formatLogoutResult(result, { color, locale }));
+        return 0;
       }
 
       const spinner = createInlineSpinner(stdout, { color, reducedMotion, isTTY: isTTY && !parsed.json });
       try {
         const result = await service.switchAccount(target, {
-          force: parsed.force,
-          discardUnsaved,
-          autoSaveUnsaved,
-          expectedActiveFingerprint,
+          ...options,
           restartApp: parsed.restartApp,
           confirmProceed:
             confirmProceed !== undefined
@@ -247,20 +259,6 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
         writeJson(stdout, result);
       } else {
         stdout.write(formatRemoveResult(result, { color, locale }));
-      }
-      return 0;
-    }
-
-    if (parsed.command === 'logout') {
-      const result = await service.logoutActiveAccount({
-        force: parsed.force,
-        discardUnsaved: parsed.discardUnsaved,
-        confirmProceed,
-      });
-      if (parsed.json) {
-        writeJson(stdout, result);
-      } else {
-        stdout.write(formatLogoutResult(result, { color, locale }));
       }
       return 0;
     }

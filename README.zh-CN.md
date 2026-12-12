@@ -8,16 +8,16 @@
 工作和个人账号共用一个 <code>$CODEX_HOME</code>，已保存的凭据由系统密钥库保管。
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Zero Network](https://img.shields.io/badge/network-0%20requests-10B981)
+![Offline switching](https://img.shields.io/badge/switching-offline-10B981)
 ![Zero Runtime Deps](https://img.shields.io/badge/runtime%20deps-0-22D3EE)
 ![OS Keyring](https://img.shields.io/badge/vault-OS%20Keyring-34D399)
 ![Platform: macOS · Linux · Windows](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-lightgrey.svg)
 
 [安装](#安装) · [快速上手](#快速上手) · [命令一览](#命令一览) · [本地自测](#本地自测) · [English](README.md)
 
-<img src="assets/preview.zh-CN.png" width="100%" alt="gpt-switch 交互界面，当前账号为 work，光标选中 personal，底部显示切换结果和快捷键">
+<img src="assets/preview.zh-CN.png" width="100%" alt="gpt-switch 交互界面，当前账号为 work，光标选中 personal，展示 work 的模拟剩余额度与重置时间">
 <br>
-<sub>用方向键选择账号，按 <kbd>Enter</kbd> 切换，按 <kbd>u</kbd> 切回上一个账号。</sub>
+<sub>用方向键选择账号，按 <kbd>Enter</kbd> 切换，按 <kbd>u</kbd> 切回，按 <kbd>v</kbd> 由 Codex 联网查当前账号额度。</sub>
 
 </div>
 
@@ -26,7 +26,7 @@
 `gpt-switch` 通过代码边界和静态检查保证以下行为：
 
 - 零运行时依赖。`package.json` 不声明 `dependencies`，打包后的 `dist/cli.mjs` 仅依赖 Node.js 内置模块。
-- 零网络请求。`scripts/validate-security.mts` 使用 `oxc-parser` 对 `src/` 做 AST 静态检查，禁止 `fetch()`、`node:http`、`node:https`、`node:http2`、`node:net`、`node:tls`、`node:dgram`、`node:dns`、`node:module`、非常量动态 `import()` 以及 OpenAI 远端 API 地址。
+- 查看列表、切换账号和本地体检均离线运行。只有按下 <kbd>v</kbd> 查额度时，工具才启动官方 Codex 联网。`scripts/validate-security.mts` 使用 `oxc-parser` 对 `src/` 做 AST 静态检查，禁止 `fetch()`、`node:http`、`node:https`、`node:http2`、`node:net`、`node:tls`、`node:dgram`、`node:dns`、`node:module`、非常量动态 `import()` 以及 OpenAI 远端 API 地址。
 - 无第三方 OAuth 客户端、无 API 代理、无后台额度轮询。所有登录均由官方 `codex login` 完成。
 - 磁盘不落盘明文备份。已保存账号凭据只存于 OS keyring 的 `gpt-switch-vault` 服务中，写入子进程时仅通过 `stdin` 传递。
 - 不强制终止进程。`src/` 禁止调用 `SIGKILL`、`pkill -9` 或 `taskkill /F`。
@@ -79,8 +79,8 @@ irm https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/instal
 从 GitHub Release 安装，任选一条命令。
 
 ```sh
-npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.1.0/gpt-switch-0.1.0.tgz
-pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.1.0/gpt-switch-0.1.0.tgz
+npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/gpt-switch-0.2.0.tgz
+pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/gpt-switch-0.2.0.tgz
 ```
 
 ## 快速上手
@@ -98,7 +98,7 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.1.0/g
    gpt-switch add -a personal
    ```
 
-4. 启动无闪烁交互式 TUI、按别名直接切换，或切回上一个账号。
+4. 启动交互式账号列表、按别名直接切换，或切回上一个账号。
 
    ```sh
    gpt-switch
@@ -113,15 +113,32 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.1.0/g
    gpt-switch doctor
    ```
 
+## 选择账号和查看额度
+
+`●` 标记当前登录，`›` 指向准备操作的账号。移动光标不会切换登录。列表默认遮住部分邮箱，别名保持原样。
+
+| 操作 | 按键和结果 |
+| --- | --- |
+| 切换 | 用方向键或数字键选中目标，按 Enter。已打开的会话重启后才生效。检测到桌面端时，只有在确认界面按 Shift+R 才会同时重启 App。 |
+| 切回 | 按 `u`，与 `gpt-switch -` 一致。只有两个已保存账号时，没有上次切换记录也能切到另一个。 |
+| 查额度 | 在列表中按 `v`，由官方 Codex 联网查询**当前登录**。再次按 `v` 或 Esc 可取消或收起，失败后按 `v` 重试。 |
+| 查看详情 | 按 `i` 查看选中账号的完整身份和当前存储位置，再按 `i` 或 Esc 收起。 |
+| 刷新 | 在当前账号上按 Enter 重新读取登录状态。如提示同步，按 Enter 会更新备份。 |
+| 管理备份 | `a` 添加，`s` 保存，`r` 重命名，`d` 打开删除确认。只有 `y` 确认删除备份，当前登录会保留。 |
+
+额度条表示剩余比例，时间为本地时间。仅显示 Codex 返回的窗口，例如 5 小时和周额度。查询使用官方 [App Server](https://learn.chatgpt.com/docs/app-server) 的 `account/rateLimits/read`。Codex 启动时也可能联网检查工作区和插件。工具不轮询，不将额度写入账号索引，不读取其他账号的备份来查额度。若登录变更、无法核实身份或工作区，则不显示该结果。API Key 登录不提供此入口。也可在新开的 Codex 会话中输入 `/status`。
+
+当前登录未保存时，交互式切换或登出会提示先保存，按 Esc 取消。需要明确放弃未保存登录时，使用对应命令的 `--discard-unsaved`。
+
 ## 命令一览
 
 | 命令 | 别名 | 说明 |
 | --- | --- | --- |
-| `gpt-switch` | 无 | 打开无闪烁交互式 TUI（加 `-l zh` 切换中文界面）。 |
+| `gpt-switch` | 无 | 打开交互式账号列表（加 `-l zh` 切换中文界面）。 |
 | `gpt-switch -` | 无 | 切回上一个激活账号；仅保存两个账号时直接切到另一个。 |
 | `gpt-switch use <query>` | `switch` | 按别名、唯一邮箱、显式账号 ID 或 `-` 切换激活账号。 |
 | `gpt-switch save` | 无 | 将当前激活的 Codex 凭据保存或刷新到 `gpt-switch-vault`。 |
-| `gpt-switch add` | 无 | 备份当前登录、清空激活槽位并保存新的 `codex login`，取消时自动回滚。 |
+| `gpt-switch add` | 无 | 备份当前登录、清空激活槽位并保存新的 `codex login`，取消时若尚未登录则恢复原登录，若已登录则保留新登录。 |
 | `gpt-switch list` | `ls` | 列出已保存账号并标记当前激活项。 |
 | `gpt-switch current` | `whoami`, `status` | 查看当前会话身份、Codex 存储模式、落位与令牌漂移状态。 |
 | `gpt-switch rename <query> <new-alias>` | `mv` | 仅在 `accounts.json` 中重命名别名，不改动密钥库凭据。 |
@@ -186,10 +203,6 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.1.0/g
 4. 写入目标账号前校验其 vault 身份与指纹，写入后再次读回激活槽位校验 SHA-256 `payloadFingerprint`。
 5. 若写入校验或更新 `accounts.json` 失败，自动回滚至原凭据；若期间检测到第三方并发执行了 `codex login`，则保留新登录不覆盖。
 6. 指定 `--restart-app` 时，在 5 秒窗口内温和关闭桌面端（macOS 使用 `osascript` 退出与 `SIGTERM` 并重新打开 `Codex.app`，Linux 发送 `SIGTERM`，Windows 调用 `CloseMainWindow()`），不使用 `SIGKILL`。
-
-## 为什么不提供 quota 命令
-
-`codex-cli 0.177.1` 未提供官方的离线或 CLI 额度查询命令。查询剩余额度必须向 `chatgpt.com/backend-api` 等非公开接口发起网络请求，这与 `scripts/validate-security.mts` 强制校验的零网络约束冲突，因此 `gpt-switch` 不提供 `quota` 命令。
 
 ## 文档与开发
 

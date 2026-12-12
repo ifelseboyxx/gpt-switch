@@ -27,7 +27,7 @@ export function renderHomebrewFormula(version: string, sha256: string): string {
   }
   return [
     'class GptSwitch < Formula',
-    '  desc "Zero-network, OS-keyring-backed multi-account switcher for OpenAI Codex CLI"',
+    '  desc "Switch Codex CLI accounts offline and check quota on demand"',
     `  homepage "${FORMULA_REPO_URL}"`,
     `  url "${FORMULA_REPO_URL}/releases/download/v${version}/${FORMULA_ASSET_NAME}",`,
     '      using: :nounzip',

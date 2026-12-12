@@ -5,17 +5,14 @@ export interface PromptIo {
   readonly output: NodeJS.WritableStream;
 }
 
-export interface AskTextOptions {
-  readonly cancelOnEsc?: boolean;
-}
+const ESCAPE_TIMEOUT_MS = 50;
 
-export function askText(io: PromptIo, prompt: string, options: AskTextOptions = {}): Promise<string | null> {
+export function askText(io: PromptIo, prompt: string): Promise<string | null> {
   return new Promise((resolve) => {
-    const cancelOnEsc = options.cancelOnEsc === true;
     const rl = readline.createInterface({
       input: io.input,
       output: io.output,
-      ...(cancelOnEsc ? { escapeCodeTimeout: 50 } : {}),
+      escapeCodeTimeout: ESCAPE_TIMEOUT_MS,
     });
     let settled = false;
 
@@ -24,9 +21,7 @@ export function askText(io: PromptIo, prompt: string, options: AskTextOptions = 
       settled = true;
       rl.removeListener('SIGINT', onSigint);
       rl.removeListener('close', onClose);
-      if (cancelOnEsc) {
-        io.input.removeListener('keypress', onKeypress);
-      }
+      io.input.removeListener('keypress', onKeypress);
       rl.close();
       resolve(value);
     };
@@ -45,10 +40,8 @@ export function askText(io: PromptIo, prompt: string, options: AskTextOptions = 
       }
     };
 
-    if (cancelOnEsc) {
-      readline.emitKeypressEvents(io.input, rl);
-      io.input.on('keypress', onKeypress);
-    }
+    readline.emitKeypressEvents(io.input, rl);
+    io.input.on('keypress', onKeypress);
     rl.once('SIGINT', onSigint);
     rl.once('close', onClose);
     rl.question(prompt, (answer) => {
@@ -57,7 +50,7 @@ export function askText(io: PromptIo, prompt: string, options: AskTextOptions = 
   });
 }
 
-export async function askYesNo(io: PromptIo, question: string, defaultYes: boolean = false): Promise<boolean> {
+export async function askYesNo(io: PromptIo, question: string, defaultYes: boolean): Promise<boolean> {
   const hint = defaultYes ? '[Y/n]' : '[y/N]';
   const answer = await askText(io, `${question} ${hint} `);
   if (answer === null) return false;

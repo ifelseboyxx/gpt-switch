@@ -4,13 +4,14 @@ import type {
   CliLocale,
   DecodedCodexCredential,
   PreparedAddSession,
-  SwitchGuardPrompt,
+  SaveAccountResult,
+  SwitchAccountOptions,
 } from '../types.ts';
-import { formatDiagnostic } from './diagnostics.ts';
+import { formatDiagnostic, isAliasInputError } from './diagnostics.ts';
 import { formatSaveResult } from './format.ts';
 import { getCliMessages, type CliMessages } from './i18n-cli.ts';
 import { MOTION_TIMING, createInlineSpinner } from './motion.ts';
-import { askText, askYesNo } from './prompts.ts';
+import { askText } from './prompts.ts';
 import { GLYPH, accent, formatSessionIdentity, muted, success, warning } from './ui-tokens.ts';
 
 function waitForNewSignIn(
@@ -104,20 +105,12 @@ export async function runCliGuidedAdd(
     readonly jsonOutput?: NodeJS.WritableStream;
     readonly color: boolean;
     readonly reducedMotion: boolean;
-    readonly interactive: boolean;
+    readonly confirmProceed: NonNullable<SwitchAccountOptions['confirmProceed']>;
     readonly locale?: CliLocale;
   },
 ): Promise<number> {
   const locale = options.locale ?? 'en';
   const c = getCliMessages(locale);
-  if (!options.interactive) {
-    throw new Error(c.errAddRequiresTty);
-  }
-
-  const confirmProceed = async (prompt: SwitchGuardPrompt): Promise<boolean> => {
-    stdout.write(`${warning(GLYPH.warn, options.color)} ${c.guardPromptMessage(prompt)}\n`);
-    return askYesNo({ input: stdin, output: stdout }, c.promptContinueAnyway, false);
-  };
 
   let prepareCancelled = false;
   const onPrepareSigint = (): void => {
@@ -130,14 +123,14 @@ export async function runCliGuidedAdd(
       force: options.force,
       discardUnsaved: options.discardUnsaved,
       autoSaveUnsaved: !options.discardUnsaved,
-      confirmProceed,
+      confirmProceed: options.confirmProceed,
     });
   } finally {
     process.removeListener('SIGINT', onPrepareSigint);
   }
 
   const cancel = async (): Promise<number> => {
-    let message = c.addCancelled;
+    let message = c.cancelled;
     try {
       const restored = await service.rollbackAddAccount(prepared);
       const { credential, unsaved } = await service.getCurrentStatus();
@@ -162,13 +155,7 @@ export async function runCliGuidedAdd(
     stdout.write(`${accent(GLYPH.dot, options.color)} ${c.addBackedUp(prepared.previousAccount.alias)}\n`);
   }
 
-  stdout.write(
-    [
-      `${accent(`${GLYPH.brand} ${c.addTitle}`, options.color)} ${muted(c.addSubtitle, options.color)}`,
-      c.addInstruction,
-      '',
-    ].join('\n'),
-  );
+  stdout.write([accent(`${GLYPH.brand} ${c.addTitle}`, options.color), c.addInstruction, ''].join('\n'));
 
   const detected = await waitForNewSignIn(service, prepared.previousSummary, stdin, stdout, {
     color: options.color,
@@ -185,25 +172,32 @@ export async function runCliGuidedAdd(
     `${success(GLYPH.ok, options.color)} ${c.addDetected(formatSessionIdentity(detected, c.unknownAccount))}\n`,
   );
 
-  let chosenAlias = options.alias;
-  if (chosenAlias === undefined) {
+  const complete = (alias: string) =>
+    service.completeAddAccount(prepared, {
+      alias,
+      expectedPayloadFingerprint: detected.payloadFingerprint,
+    });
+  let saved: SaveAccountResult;
+  if (options.alias !== undefined) {
+    saved = await complete(options.alias);
+  } else {
     const list = await service.listAccounts();
     const suggested =
       list.status.credential?.payloadFingerprint === detected.payloadFingerprint && list.status.matchedAccount !== null
         ? list.status.matchedAccount.alias
         : chooseDefaultAlias(detected, list.accounts);
-    const aliasReply = await askText({ input: stdin, output: stdout }, c.addAliasPrompt(suggested), {
-      cancelOnEsc: true,
-    });
-    if (aliasReply === null) return cancel();
-    const trimmed = aliasReply.trim();
-    chosenAlias = trimmed.length > 0 ? trimmed : suggested;
+    for (;;) {
+      const reply = await askText({ input: stdin, output: stdout }, c.addAliasPrompt(suggested));
+      if (reply === null) return cancel();
+      try {
+        saved = await complete(reply.trim().length > 0 ? reply.trim() : suggested);
+        break;
+      } catch (err: unknown) {
+        if (!isAliasInputError(err)) throw err;
+        stdout.write(warning(formatDiagnostic(err, '', locale), options.color) + '\n');
+      }
+    }
   }
-
-  const saved = await service.completeAddAccount(prepared, {
-    alias: chosenAlias,
-    expectedPayloadFingerprint: detected.payloadFingerprint,
-  });
   if (options.jsonOutput !== undefined) {
     options.jsonOutput.write(`${JSON.stringify(saved, null, 2)}\n`);
   } else {

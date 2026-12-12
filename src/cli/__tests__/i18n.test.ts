@@ -121,7 +121,7 @@ void describe('Identity formatting, CJK width, and localized relative time', () 
   void it('measures East Asian full-width characters as 2 columns and clips cleanly', () => {
     assert.equal(visibleLength('中文'), 4);
     assert.equal(visibleLength('┌  当前  ● work'), 15);
-    assert.equal(visibleLength('\x1b[36;1m零网络请求\x1b[0m'), 10);
+    assert.equal(visibleLength('\x1b[36;1m本地切换中\x1b[0m'), 10);
 
     const clipped = clipAnsiLine('\x1b[32;1m当前账号已切换完成\x1b[0m', 10);
     assert.ok(visibleLength(clipped) <= 10);
@@ -145,14 +145,14 @@ void describe('Identity formatting, CJK width, and localized relative time', () 
 void describe('CLI and TUI language switching', () => {
   void it('keeps English help by default even under Chinese system LANG', async () => {
     const out = await runCliIsolated(['--help'], { env: { LANG: 'zh_CN.UTF-8', LC_ALL: 'zh_CN.UTF-8' } });
-    assert.equal(out.includes('Zero-network OS-keyring account switcher for OpenAI Codex CLI'), true);
+    assert.equal(out.includes('Offline account switching for OpenAI Codex CLI'), true);
     assert.equal(out.includes('--lang'), true);
     assert.equal(out.includes('--quota'), false);
   });
 
   void it('renders aligned Chinese help, list, and doctor output while keeping JSON unchanged', async () => {
     const out = await runCliIsolated(['--help', '--lang', 'zh']);
-    assert.equal(out.includes('零网络请求'), true);
+    assert.equal(out.includes('Codex 联网'), true);
     const usageLine = formatHelpText('zh')
       .split('\n')
       .find((line) => line.includes('use <目标>'));
@@ -231,7 +231,7 @@ void describe('CLI and TUI language switching', () => {
 
     const enOut = await runTuiOnce([], { LANG: 'zh_CN.UTF-8', TERM: 'xterm-256color', REDUCED_MOTION: '1' }, 'Active');
     assert.equal(enOut.includes('Active'), true);
-    assert.equal(enOut.includes('alex.work@acme.example [pro]'), true);
+    assert.equal(enOut.includes('al***@acme.example [pro]'), true);
 
     const zhOut = await runTuiOnce(['--lang', 'zh'], { TERM: 'xterm-256color', REDUCED_MOTION: '1' }, '当前  ● work');
     assert.equal(zhOut.includes('当前  ● work'), true);

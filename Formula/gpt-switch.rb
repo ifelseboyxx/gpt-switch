@@ -1,9 +1,9 @@
 class GptSwitch < Formula
-  desc "Zero-network, OS-keyring-backed multi-account switcher for OpenAI Codex CLI"
+  desc "Switch Codex CLI accounts offline and check quota on demand"
   homepage "https://github.com/ifelseboyxx/gpt-switch"
-  url "https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.1.0/gpt-switch.mjs",
+  url "https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/gpt-switch.mjs",
       using: :nounzip
-  sha256 "e8e045ec3e6658b288740790aae766a0510b912d724f8a929cfc924a8c4ca3f1"
+  sha256 "57737480b84710d15c9bd112b299dc0e0807be3b977f28674de1e27abe57020d"
   license "MIT"
 
   depends_on "node"

@@ -1,7 +1,7 @@
 {
   "name": "gpt-switch",
-  "version": "0.1.0",
-  "description": "Zero-network, OS-keyring-backed multi-account switcher for OpenAI Codex CLI.",
+  "version": "0.2.0",
+  "description": "Switch Codex CLI accounts offline and check quota on demand.",
   "keywords": [
     "account-switcher",
     "cli",

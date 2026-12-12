@@ -20,6 +20,7 @@ flowchart TD
 
   root --> cli
   cli --> service
+  cli --> codex
   service --> codex
   service --> keyring
   service --> store
@@ -39,7 +40,7 @@ flowchart TD
 | `types` | `src/types.ts` | None | Shared domain interfaces and option types. |
 | `core` | `src/core/` | `types`, `core` | Constants, path resolution, TOML store-mode parsing, offline JWT codec, guards, bounded file I/O, `.lock`, and subprocess runner. |
 | `keyring` | `src/keyring/` | `types`, `core`, `keyring` | Platform OS keyring adapters (`macos`, `linux`, `windows`), `MemoryKeyring`, and two-generation chunked vault protocol. |
-| `codex` | `src/codex/` | `types`, `core`, `keyring`, `codex` | Active Codex credential store adapter for `file`, `keyring`, `auto`, and `ephemeral` modes. |
+| `codex` | `src/codex/` | `types`, `core`, `keyring`, `codex` | Active Codex credential store adapter for `file`, `keyring`, `auto`, and `ephemeral` modes, plus the on-demand quota adapter. |
 | `store` | `src/store/` | `types`, `core`, `store` | Sanitized `accounts.json` schema validation, query matching, and `SECRET_LEAK_GUARD_RE` enforcement. |
 | `process` | `src/process/` | `types`, `core`, `process` | Cross-platform Codex CLI and desktop process detection and graceful desktop restart. |
 | `service` | `src/service/` | `types`, `core`, `keyring`, `codex`, `store`, `process`, `service` | Transactional account switcher, add-account workflow, guards, commit and rollback logic, and `doctor` checks. |
@@ -56,6 +57,12 @@ flowchart TD
 - Any import crosses outside `LAYER_ORDER`.
 
 Offline JWT claim property names in `src/core/token-codec.ts` (`https://api.openai.com/profile` and `https://api.openai.com/auth`) are local OIDC JSON keys read from `id_token`, never network requests.
+
+### On-demand quota
+
+The picker starts `codex app-server --listen stdio://` only on a manual quota request. The child inherits the selected Codex home and a restricted environment. It may perform its own network requests. No token is provided in arguments or JSON-RPC. `account/read` verifies the ChatGPT user and `account/rateLimits/read` must identify the active workspace. The adapter selects the Codex bucket and sorts windows by their reported duration.
+
+The TUI checks the active credential fingerprint before and after the read. An abort signal invalidates late replies on cancellation, another action, or exit. The result stays in the current view. Missing identity, unverifiable results and process failures never produce estimated percentages. The demo and disposable macOS keychain do not start the adapter.
 
 ## Storage contracts
 
@@ -170,7 +177,7 @@ Key transaction invariants:
 ## Process detection and graceful desktop restart
 
 - `src/process/detector.ts` runs `ps -axo pid=,lstart=,command=` on POSIX and `tasklist /FO CSV /NH` on Windows with a 4-second timeout. It classifies `codex-cli` (`codex` or `codex.exe`) and `codex-app` (`Codex.app/Contents/MacOS/Codex` or `Codex.exe`) while ignoring `gpt-switch` itself.
-- `src/process/restart.ts` executes only when `--restart-app` is requested and a `codex-app` process is running. Before signaling any PID, `verifyMatchingAppPids` re-probes live processes and checks `pid`, `command`, and `startedAt` to guard against PID reuse.
+- `src/process/restart.ts` executes only when `--restart-app` or Shift+R at the desktop confirmation is requested and a `codex-app` process is running. Before signaling any PID, `verifyMatchingAppPids` re-probes live processes and checks `pid`, `command`, and `startedAt` to guard against PID reuse.
 - Shutdown stays within a 5-second budget with zero `SIGKILL`:
   - On macOS, `osascript -e 'tell application "Codex" to quit'` runs first, followed by `SIGTERM` if the app stays open, then `open -a Codex` after exit.
   - On Linux, `SIGTERM` closes the app and `gpt-switch` prompts you to reopen it.

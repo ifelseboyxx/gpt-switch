@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 
+import { APP_VERSION } from '../../core/constants.ts';
 import type { AccountRecord, ListAccountsResult } from '../../types.ts';
 import { detectTerminalLogoMode } from '../logo.ts';
 import { createTerminalSurface, isReducedMotion } from '../motion.ts';
@@ -92,22 +93,78 @@ function makeBaseState(overrides: Partial<TuiViewState> = {}): TuiViewState {
   };
 }
 
-void describe('TUI view layout, Codex store chrome, and responsive clipping', () => {
-  void it('renders header with Codex store mode, plan badge, API key row, and hides irrelevant hints', () => {
+void describe('TUI account selection, contextual actions, and responsive clipping', () => {
+  void it('keeps storage and full email out of the picker and labels switch times', () => {
     const lines = renderTuiFrame(makeBaseState(), { columns: 96, rows: 24, color: false });
     const text = lines.join('\n');
-    assert.equal(text.includes('◆ gpt-switch v0.1.0'), true);
-    assert.equal(text.includes('Zero-Network · OS Keyring Vault · Codex keyring'), true);
-    assert.equal(text.includes('alice.work@company.com [pro]'), true);
+    assert.ok(text.includes(`◆ gpt-switch v${APP_VERSION}`));
+    assert.match(text, /2 saved accounts/);
+    assert.match(text, /Last switch/);
+    assert.match(text, /al\*\*\*@company.com \[pro\]/);
+    assert.doesNotMatch(text, /alice.work|keyring/i);
     assert.equal(text.includes('API key (sk-...1234)'), true);
-    assert.equal(text.includes('Store   Codex keyring · active: keyring'), true);
+    assert.match(text, /\[i\] Details/);
     assert.equal(text.includes('Notice'), false);
     assert.equal(text.includes('[s] Save'), false);
-    assert.equal(text.includes('[u] Undo'), false);
+    assert.equal(text.includes('[u]'), false);
     assert.equal(text.includes('[Enter] Switch'), true);
   });
 
-  void it('surfaces Undo, running Codex.app notice, and settled highlight when relevant', () => {
+  void it('reveals only the focused identity and storage details on request', () => {
+    const viewport = { columns: 80, rows: 24, color: false };
+    const details = (cursor: number) => renderTuiFrame(makeBaseState({ cursor, details: true }), viewport).join('\n');
+    assert.match(details(0), /alice.work@company.com/);
+    assert.match(details(0), /ws-work/);
+    assert.match(details(0), /Codex keyring/);
+    assert.match(details(0), /\[i\/Esc\] Hide/);
+    assert.doesNotMatch(details(1), /alice.work|ws-work/);
+  });
+
+  void it('keeps both quota windows and their owner visible before decoration in a small terminal', () => {
+    const state = makeBaseState({
+      runningProcesses: [{ pid: 1, kind: 'codex-cli', command: 'codex' }],
+      quota: {
+        kind: 'result',
+        checkedAt: Date.now(),
+        windows: [
+          { minutes: 300, remainingPercent: 70, resetsAtMs: null },
+          { minutes: 10080, remainingPercent: 0, resetsAtMs: null },
+        ],
+      },
+    });
+    const viewport = { columns: 36, rows: 7, color: false };
+    const lines = renderTuiFrame(state, viewport);
+    assert.ok(lines.length <= viewport.rows);
+    const text = lines.join('\n');
+    assert.match(text, /Active +● work/);
+    assert.match(text, /5h .*70%/);
+    assert.match(text, /Weekly .*0%/);
+    assert.match(text, /›.*ci/);
+    assert.doesNotMatch(text, /gpt-switch|\[d\]/);
+    const smaller = renderTuiFrame(state, { ...viewport, rows: 6 }).join('\n');
+    assert.match(smaller, /Enlarge terminal/);
+    assert.doesNotMatch(smaller, /70%/);
+  });
+
+  void it('shows inline validation errors with the current alias input', () => {
+    const state = makeBaseState({
+      mode: {
+        kind: 'input',
+        purpose: 'rename',
+        title: 'Rename',
+        prompt: 'Alias',
+        value: 'work',
+        placeholder: 'ci',
+        targetId: 'ci',
+        error: 'This alias is already taken.',
+      },
+    });
+    const text = renderTuiFrame(state, { columns: 40, rows: 12, color: false }).join('\n');
+    assert.match(text, /work_/);
+    assert.match(text, /already taken/);
+  });
+
+  void it('shows switch back, running Codex.app notice, and refresh only when relevant', () => {
     const base = makeBaseState();
     const state = makeBaseState({
       cursor: 0,
@@ -116,8 +173,9 @@ void describe('TUI view layout, Codex store chrome, and responsive clipping', ()
       runningProcesses: [{ pid: 99, kind: 'codex-app', command: 'Codex' }],
     });
     const text = renderTuiFrame(state, { columns: 96, rows: 24, color: false }).join('\n');
-    assert.equal(text.includes('Codex.app running'), true);
-    assert.equal(text.includes('[u] Undo -> ci'), true);
+    assert.match(text, /Restart Codex.app/);
+    assert.match(text, /\[u\] Switch back to ci/);
+    assert.match(text, /\[Enter\] Refresh/);
     assert.equal(text.includes('✓ active'), true);
     assert.equal(text.includes('[Enter] Switch'), false);
   });
@@ -160,11 +218,13 @@ void describe('TUI view layout, Codex store chrome, and responsive clipping', ()
         target: makeAccount('ci', { email: null, authKind: 'apikey', apiKeyHint: 'sk-...1234' }),
         processes: [{ pid: 99, kind: 'codex-app', command: 'Codex' }],
         autoSaveUnsaved: false,
-        discardUnsaved: false,
       },
     });
     for (const locale of ['en', 'zh'] as const) {
       const lines = renderTuiFrame(runningState, { columns: 44, rows: 24, color: true, locale });
+      const prompt = stripAnsi(lines.join('\n'));
+      assert.match(prompt, /\[Enter\] (Switch only|仅切换)/);
+      assert.match(prompt, /\[Shift\+R\] (Switch & restart App|切换并重启 App)/);
       for (const line of lines) {
         assert.ok(
           visibleLength(line) <= 44,
@@ -204,7 +264,7 @@ void describe('Terminal logo', () => {
       assert.match(text, /work/);
       assert.match(text, /ci /);
       assert.match(text, /Enter/);
-      assert.doesNotMatch(text, /saved accounts|▀/);
+      assert.doesNotMatch(text, /▀/);
     }
     const accounts = Array.from({ length: 18 }, (_, i) => makeAccount('acct' + i));
     const crowded = layoutTuiFrame({ ...state, list: { ...state.list, accounts } }, viewport);

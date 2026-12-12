@@ -198,5 +198,5 @@ if (isMainEntry(import.meta.url)) {
     }
     process.exit(1);
   }
-  console.log('[OK] Zero-network security and architecture checks passed');
+  console.log('[OK] Direct network API and architecture checks passed');
 }

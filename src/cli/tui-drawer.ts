@@ -1,7 +1,7 @@
 import { APP_NAME } from '../core/constants.ts';
 import { stripTerminalControlChars } from '../core/guards.ts';
-import type { RunningProcessInfo } from '../types.ts';
-import type { TuiMessages } from './i18n.ts';
+import { formatProcessSummary } from './i18n.ts';
+import { quotaHint } from './tui-quota.ts';
 import type { TuiRenderContext, TuiToast } from './tui-view.ts';
 import {
   GLYPH,
@@ -17,19 +17,6 @@ import {
   warning,
   wrapText,
 } from './ui-tokens.ts';
-
-export function formatProcessSummary(
-  procs: readonly RunningProcessInfo[],
-  t: TuiMessages,
-  probeFailed?: boolean,
-): string {
-  if (probeFailed === true) return t.processProbeUnknown;
-  const hasApp = procs.some((p) => p.kind === 'codex-app');
-  const hasCli = procs.some((p) => p.kind === 'codex-cli');
-  if (hasApp && hasCli) return t.processBoth;
-  if (hasApp) return 'Codex.app';
-  return 'Codex CLI';
-}
 
 function spin({ state, color }: TuiRenderContext): string {
   const glyph = state.reducedMotion
@@ -56,6 +43,19 @@ function drawerContent(ctx: TuiRenderContext): string[] {
   const { mode, list } = state;
   const width = cols - 3;
   const wrap = (text: string) => wrapText(stripTerminalControlChars(text), width);
+  if (mode.kind === 'idle' && state.details) {
+    const { status, accounts } = list;
+    const focused = accounts[state.cursor];
+    const source = focused === undefined || focused.id === status.matchedAccount?.id ? status.credential : focused;
+    const details: string[] = [];
+    if (source !== null) {
+      const identity = formatSessionIdentity(source, t.unknownAccount);
+      details.push(...wrap(focused === undefined ? identity : `${focused.alias}  ${identity}`));
+    }
+    if (source?.accountId && source.email !== null) details.push(...wrap(`${t.labelWorkspace}  ${source.accountId}`));
+    details.push(...wrap(`${t.labelStore}${t.storeStrip(status.storeMode, status.activeLocation)}`));
+    return details;
+  }
   if (mode.kind === 'idle') return state.toast === null ? [] : renderToast(state.toast, color, width);
   if (mode.kind === 'working') return [`${spin(ctx)} ${strong(mode.label, color)}`];
   if (mode.kind === 'input') {
@@ -64,6 +64,7 @@ function drawerContent(ctx: TuiRenderContext): string[] {
     return [
       ...wrap(mode.title).map((line) => accent(line, color)),
       ...wrap(`${mode.prompt}${value}_`).map((line) => paint(line, color)),
+      ...wrap(mode.error ?? '').map((line) => danger(line, color)),
     ];
   }
   if (mode.kind === 'confirm-remove') {
@@ -101,12 +102,13 @@ function drawerContent(ctx: TuiRenderContext): string[] {
     lines.push(...wrap(route).map((line) => strong(line, color)));
   }
   if (mode.kind === 'confirm-switch-unsaved') {
-    lines.push(warning(t.confirmUnsavedTitle, color));
+    lines.push(...wrap(t.confirmUnsavedTitle).map((line) => warning(line, color)));
   } else {
     const proc = formatProcessSummary(mode.processes, t, mode.probeFailed);
     const title = mode.probeFailed === true ? proc : t.confirmRunningTitle(proc);
     const hint = mode.kind === 'confirm-add-running' ? t.confirmAddRunningHint : t.confirmRunningHint;
-    lines.push(...wrap(`${title} ${hint}`).map((line) => warning(line, color)));
+    const separator = ctx.locale === 'zh' ? '' : ' ';
+    lines.push(...wrap(`${title}${separator}${hint}`).map((line) => warning(line, color)));
   }
   return lines;
 }
@@ -118,27 +120,32 @@ export function renderDrawer(ctx: TuiRenderContext): string[] {
   });
 }
 
-function idleHints({ state, cols, t }: TuiRenderContext): string[] {
+function idleHints({ state, cols, t, locale }: TuiRenderContext): string[] {
   const { list } = state;
   const hints: string[] = [];
+  if (list.accounts.length > 1) hints.push(cols < 78 ? t.footerMoveCompact : t.footerMove);
+  if (state.details) return [...hints, t.footerHide, t.footerQuit];
+  const quota = state.quota === undefined ? [] : [quotaHint(state.quota, locale)];
+  const querying = state.quota !== undefined && state.quota.kind !== 'idle';
   if (list.accounts.length === 0) {
-    if (list.status.signedIn) hints.push(t.footerEmptySave);
-    hints.push(t.footerAdd, t.footerRefresh, t.footerQuit);
-    return hints;
+    if (querying) return [...quota, t.footerQuit];
+    const actions = list.status.signedIn ? [t.footerEmptySave, t.footerAdd] : [t.footerEmptyAdd];
+    return [...actions, ...quota, t.footerRefresh, t.footerDetails, t.footerQuit];
   }
 
   const focused = list.accounts[state.cursor];
   const isFocusedActive = focused !== undefined && focused.id === list.status.matchedAccount?.id;
-  const compact = cols < 78;
-
-  if (list.accounts.length > 1) hints.push(compact ? t.footerMoveCompact : t.footerMove);
   if (!isFocusedActive) hints.push(t.footerSwitch);
   else if (list.status.tokenDrifted) hints.push(t.footerSync);
+  else hints.push(t.footerCheck);
+  hints.push(...quota);
+  if (querying) return [...hints, t.footerQuit];
   if (list.status.signedIn && list.status.unsaved) hints.push(t.footerSave);
-  if (state.undoAlias !== null) hints.push(compact ? t.footerUndoCompact : t.footerUndo(state.undoAlias));
-  hints.push(t.footerAdd);
-  hints.push(t.footerRename, t.footerRemove);
-  hints.push(t.footerQuit);
+  if (state.undoAlias !== null) hints.push(t.footerUndo(state.undoAlias));
+  const manage = [t.footerAdd, t.footerDetails, t.footerRename, t.footerRemove, t.footerQuit];
+  const group = manage.join('  ');
+  if (visibleLength(group) <= cols - 3) hints.push(group);
+  else hints.push(...manage);
 
   return hints;
 }
@@ -172,7 +179,9 @@ export function renderFooter(ctx: TuiRenderContext): string[] {
   const { color, cols, t } = ctx;
   const width = cols - 3;
   const rows: string[] = [];
-  for (const hint of footerHints(ctx).flatMap((group) => group.split('  '))) {
+  const hints = footerHints(ctx);
+  const groups = ctx.state.mode.kind === 'idle' ? hints : hints.flatMap((group) => group.split('  '));
+  for (const hint of groups) {
     const last = rows.at(-1);
     if (last !== undefined && visibleLength(last) + 2 + visibleLength(hint) <= width) {
       rows[rows.length - 1] = `${last}  ${hint}`;
