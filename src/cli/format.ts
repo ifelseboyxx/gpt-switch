@@ -12,7 +12,12 @@ import type {
   SwitchAccountResult,
 } from '../types.ts';
 import { getCliMessages } from './i18n-cli.ts';
-import { formatActiveLocationLabel, formatAppRestartReason, formatProcessSummary, getTuiMessages } from './i18n.ts';
+import {
+  formatActiveLocationLabel,
+  formatAppRestartReason,
+  formatDaemonRestartReason,
+  formatPendingRestart,
+} from './i18n.ts';
 import { doctorHeader, type TerminalLogoMode } from './logo.ts';
 import {
   GLYPH,
@@ -164,12 +169,15 @@ export function formatSwitchResult(result: SwitchAccountResult, style: FormatSty
       `  ${warning(GLYPH.warn, style.color)} ${formatAppRestartReason(result.appRestartReason, result.runningProcesses, locale)}`,
     );
   }
-  const desktopHandled = result.appRestarted || result.appRestartReason !== undefined;
-  const remaining = result.runningProcesses.filter((p) => !desktopHandled || p.kind !== 'codex-app');
-  if (remaining.length > 0) {
-    const t = getTuiMessages(locale);
-    lines.push(`  ${warning(GLYPH.warn, style.color)} ${t.processRunning(formatProcessSummary(remaining, t))}`);
+  if (result.daemonRestarted) {
+    lines.push(muted(c.switchRestartedDaemon, style.color));
+  } else if (result.daemonRestartReason !== undefined) {
+    lines.push(
+      `  ${warning(GLYPH.warn, style.color)} ${formatDaemonRestartReason(result.daemonRestartReason, result.runningProcesses, locale)}`,
+    );
   }
+  const pending = formatPendingRestart(result, locale);
+  if (pending !== null) lines.push(`  ${warning(GLYPH.warn, style.color)} ${pending}`);
   return `${lines.join('\n')}\n`;
 }
 

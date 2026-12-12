@@ -11,7 +11,9 @@
 
 ## 交互边界
 
-切换只更新本地凭据。正在运行的 Codex 会话仍沿用旧登录。需要登录时，用户在同一个 `CODEX_HOME` 下执行官方 `codex login`。列表与切换离线运行。
+新开的 Codex CLI 可能复用仍持有旧登录的后台 daemon。macOS 和 Linux 上，交互式列表通过 `--managed-daemon` 参数和当前 `CODEX_HOME` 下 `app-server-daemon/daemon.pid` 的 `pid` 字段识别受管进程。只有 daemon 在运行时，按 Enter 切换后自动重启。检测到 Codex CLI 或桌面端时，按 Enter 确认切换并重启桌面端和 daemon，按 `s` 仅切换。已有的 CLI 会话需要手动重开。Windows 的 `tasklist` 仅提供进程名，无法据此识别受管 daemon。
+
+命令行切换可指定 `--restart-daemon`。如果跳过或未能完成重启，手动执行 `codex app-server daemon restart`。需要登录时，在同一个 `CODEX_HOME` 下执行 `codex login`。
 
 只有在列表中按 `v` 查额度时才启动官方 `codex app-server` 联网。已在隔离环境中用模拟登录、本地服务和本机 `0.177.1` 验证 [App Server 协议](https://learn.chatgpt.com/docs/app-server)。启动后 Codex 还会检查工作区和插件。接口返回的账号标识可为空，此时不显示额度。会话日志的额度事件缺少可靠的账号归属，因此不从共享历史推测当前账号的用量。
 

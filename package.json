@@ -1,6 +1,6 @@
 {
   "name": "gpt-switch",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Switch Codex CLI accounts offline and check quota on demand.",
   "keywords": [
     "account-switcher",

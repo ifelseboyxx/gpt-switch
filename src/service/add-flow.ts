@@ -55,7 +55,7 @@ export function createAddFlowHandlers(ctx: AddFlowContext): {
         const status = buildCurrentStatus(activeRead, ctx.activeStore.mode, index.accounts);
 
         assertExpectedSession(status.credential, options.expectedActiveFingerprint);
-        await detectAndCheckProcessGuard(ctx.detectProcesses, options);
+        await detectAndCheckProcessGuard(ctx.detectProcesses, options, false);
 
         let previousAccount = status.matchedAccount;
         let autoSavedAccount: AccountRecord | null = null;

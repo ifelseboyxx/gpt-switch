@@ -79,8 +79,8 @@ irm https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/instal
 Choose one command to install the package from the GitHub release.
 
 ```sh
-npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/gpt-switch-0.2.0.tgz
-pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/gpt-switch-0.2.0.tgz
+npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.1/gpt-switch-0.2.1.tgz
+pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.1/gpt-switch-0.2.1.tgz
 ```
 
 ## Quick start
@@ -107,6 +107,8 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/g
    gpt-switch -
    ```
 
+   In a script, use `gpt-switch use work --force --restart-daemon` to switch and restart the managed daemon. The `--force` flag skips the process prompt. If the restart fails, the new login stays active. Run `codex app-server daemon restart` to retry.
+
 5. Check keyring health, Codex store configuration, and vault integrity.
 
    ```sh
@@ -119,7 +121,8 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/g
 
 | Action | Keys and behavior |
 | --- | --- |
-| Switch | Select a row with the arrows or a number and press Enter. Existing sessions keep their login until restarted. Only Shift+R at the desktop confirmation also restarts the app. |
+| Switch | Select an account with the arrows or a number and press Enter. If only the managed daemon is running, the picker restarts it automatically. |
+| With the CLI or desktop app open | At the prompt, press Enter to switch and restart the detected desktop app and daemon, `s` to switch only, or Esc to cancel. Reopen existing Codex CLI sessions manually. |
 | Switch back | Press `u`. Like `gpt-switch -`, this selects the other account if two are saved and there is no previous switch. |
 | Check quota | Press `v` in the picker to check the **active login** online via Codex. Press `v` or Esc to cancel or hide the result. Press `v` to retry a failed check. |
 | Inspect | Press `i` for the selected identity and current storage location. Press `i` or Esc to close. |
@@ -157,6 +160,7 @@ When switching or signing out interactively with an unsaved login, press Enter t
 | `-f, --force` | `use`, `add`, `logout`, `remove` | Bypass the process guard or skip the interactive removal prompt. |
 | `--discard-unsaved` | `use`, `add`, `logout` | Proceed without saving an active session that is not yet in `gpt-switch-vault`. |
 | `--restart-app` | `use` | Gracefully restart a running Codex desktop app after switching (no `SIGKILL`). |
+| `--restart-daemon` | `use` | Restart a running Codex managed `app-server` daemon via `codex app-server daemon restart` after switching. |
 | `--json` | Subcommands | Write sanitized JSON to stdout. `add` still requires a terminal and sends prompts to stderr. |
 | `--no-color` | All | Disable ANSI colors and the terminal logo. |
 
@@ -197,12 +201,12 @@ File mode can update the target of an `auth.json` symlink. Operations that remov
 
 Every switch runs inside an exclusive `.lock` and follows these checks:
 
-1. Detects running `codex` CLI and `Codex.app` or `Codex.exe` processes. Active Codex processes do not hot-reload credentials mid-session, so `gpt-switch` blocks switching unless you confirm or pass `--force`.
+1. Checks for running Codex processes. On macOS and Linux, the picker identifies the managed daemon by its PID in `$CODEX_HOME/app-server-daemon/daemon.pid`. If it is the only Codex process, the picker switches and restarts it without a prompt. The `use` command still requires confirmation or `--force` when Codex is running.
 2. Blocks switching away from an unsaved active login unless you save it or pass `--discard-unsaved`.
 3. Auto-syncs refreshed `refresh_token` and `access_token` payloads back to `gpt-switch-vault` when the active session's `payloadFingerprint` has drifted since the last save.
 4. Verifies the target credential in `gpt-switch-vault` before writing, then reads back the active slot and checks its SHA-256 `payloadFingerprint`.
 5. Rolls back to the previous credential if write verification or index persistence fails, while leaving any concurrent third-party `codex login` intact.
-6. With `--restart-app`, closes the Codex desktop app gracefully within a 5-second timeout (`osascript` quit and `SIGTERM` on macOS, `SIGTERM` on Linux, `CloseMainWindow()` on Windows) and relaunches `Codex.app` on macOS.
+6. With `--restart-app`, closes the Codex desktop app gracefully within a 5-second timeout (`osascript` quit and `SIGTERM` on macOS, `SIGTERM` on Linux, `CloseMainWindow()` on Windows) and relaunches `Codex.app` on macOS. With `--restart-daemon`, runs `codex app-server daemon restart` scoped to `CODEX_HOME` so new Codex CLI sessions pick up the switched login.
 
 ## Documentation and development
 

@@ -1,5 +1,5 @@
 export const APP_NAME = 'gpt-switch';
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.2.1';
 
 export const CODEX_KEYRING_SERVICE = 'Codex Auth';
 export const VAULT_KEYRING_SERVICE = 'gpt-switch-vault';

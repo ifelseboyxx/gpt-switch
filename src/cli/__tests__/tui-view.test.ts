@@ -164,16 +164,16 @@ void describe('TUI account selection, contextual actions, and responsive clippin
     assert.match(text, /already taken/);
   });
 
-  void it('shows switch back, running Codex.app notice, and refresh only when relevant', () => {
+  void it('shows switch back, running CLI notice, and refresh only when relevant', () => {
     const base = makeBaseState();
     const state = makeBaseState({
       cursor: 0,
       undoAlias: 'ci',
       settledAccountId: base.list.accounts[0]?.id ?? null,
-      runningProcesses: [{ pid: 99, kind: 'codex-app', command: 'Codex' }],
+      runningProcesses: [{ pid: 99, kind: 'codex-cli', command: 'codex' }],
     });
     const text = renderTuiFrame(state, { columns: 96, rows: 24, color: false }).join('\n');
-    assert.match(text, /Restart Codex.app/);
+    assert.match(text, /Restart Codex CLI/);
     assert.match(text, /\[u\] Switch back to ci/);
     assert.match(text, /\[Enter\] Refresh/);
     assert.equal(text.includes('✓ active'), true);
@@ -223,8 +223,8 @@ void describe('TUI account selection, contextual actions, and responsive clippin
     for (const locale of ['en', 'zh'] as const) {
       const lines = renderTuiFrame(runningState, { columns: 44, rows: 24, color: true, locale });
       const prompt = stripAnsi(lines.join('\n'));
-      assert.match(prompt, /\[Enter\] (Switch only|仅切换)/);
-      assert.match(prompt, /\[Shift\+R\] (Switch & restart App|切换并重启 App)/);
+      assert.match(prompt, /\[s\] (Switch only|仅切换)/);
+      assert.match(prompt, /\[Enter\] (Switch & restart App|切换并重启 App)/);
       for (const line of lines) {
         assert.ok(
           visibleLength(line) <= 44,

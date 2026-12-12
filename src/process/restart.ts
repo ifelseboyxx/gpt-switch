@@ -1,11 +1,21 @@
 import { defaultCommandRunner } from '../core/command-runner.ts';
+import { CODEX_HOME_ENV } from '../core/constants.ts';
 import { sanitizeDiagnosticText } from '../core/guards.ts';
-import type { RestartDesktopOptions, RestartDesktopResult, RunningProcessInfo } from '../types.ts';
+import type {
+  RestartDaemonOptions,
+  RestartDaemonResult,
+  RestartDesktopOptions,
+  RestartDesktopResult,
+  RunningProcessInfo,
+} from '../types.ts';
 import { detectRunningCodexProcesses } from './detector.ts';
 
 const GRACEFUL_WAIT_MS = 5000;
 const POLL_INTERVAL_MS = 250;
 const RELAUNCH_TIMEOUT_MS = 4000;
+const DAEMON_RESTART_TIMEOUT_MS = 10_000;
+const DAEMON_RESTART_ENV_RE =
+  /^(PATH|HOME|USERPROFILE|SYSTEMROOT|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS)$/i;
 
 type BoundedDetectFn = (options?: { readonly timeoutMs?: number }) => Promise<readonly RunningProcessInfo[]>;
 
@@ -160,4 +170,44 @@ export async function restartDesktopAppGracefully(
     };
   }
   return { restarted: false, reason: 'Closed Codex desktop app gracefully; please reopen it from Start Menu.' };
+}
+
+function buildDaemonRestartEnv(env: NodeJS.ProcessEnv, codexHome: string): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = { [CODEX_HOME_ENV]: codexHome };
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && DAEMON_RESTART_ENV_RE.test(key)) {
+      childEnv[key] = value;
+    }
+  }
+  return childEnv;
+}
+
+export async function restartCodexDaemon(
+  runningProcesses: readonly RunningProcessInfo[],
+  options: RestartDaemonOptions,
+): Promise<RestartDaemonResult> {
+  if (!runningProcesses.some((proc) => proc.kind === 'codex-daemon')) {
+    return { restarted: false, reason: 'Codex daemon is not running.' };
+  }
+  const runCommand = options.runCommand ?? defaultCommandRunner;
+  const timeoutMs = Math.max(1, options.timeoutMs ?? DAEMON_RESTART_TIMEOUT_MS);
+  const env = buildDaemonRestartEnv(options.env ?? process.env, options.codexHome);
+  try {
+    const res = await runCommand('codex', ['app-server', 'daemon', 'restart'], { timeoutMs, env });
+    if (res.code !== 0) {
+      const output = res.stderr.trim().length > 0 ? res.stderr : res.stdout;
+      const detail = sanitizeDiagnosticText(output, `exit ${res.code}`);
+      return {
+        restarted: false,
+        reason: `Failed to restart Codex daemon (${detail}).`,
+      };
+    }
+    return { restarted: true, reason: 'Restarted Codex daemon.' };
+  } catch (err: unknown) {
+    const detail = sanitizeDiagnosticText(err instanceof Error ? err.message : String(err), 'restart failed');
+    return {
+      restarted: false,
+      reason: `Failed to restart Codex daemon (${detail}).`,
+    };
+  }
 }

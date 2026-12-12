@@ -65,7 +65,9 @@ function chineseAccountMessage(error: AccountError): string {
     case 'process-probe':
       return `无法确认 Codex 是否正在运行。请先关闭相关进程再重试。系统提示：${issue.detail}`;
     case 'process-running':
-      return `请先关闭正在运行的 Codex 进程（${issue.detail}）再重试，或使用 --force 覆盖。`;
+      return issue.canRestartDaemon === true
+        ? `请先关闭正在运行的 Codex 进程（${issue.detail}）再重试，或使用 --force --restart-daemon 切换并重启后台 daemon。`
+        : `请先关闭正在运行的 Codex 进程（${issue.detail}）再重试，或使用 --force 覆盖。`;
     case 'unsaved':
       return `当前会话（${issue.detail}）尚未保存。请先运行 ${APP_NAME} save。`;
     case 'probe-cancelled':

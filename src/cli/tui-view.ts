@@ -1,7 +1,7 @@
 import { APP_NAME, APP_VERSION } from '../core/constants.ts';
 import { stripTerminalControlChars } from '../core/guards.ts';
 import type { AccountRecord, CliLocale, ListAccountsResult, RunningProcessInfo } from '../types.ts';
-import { formatProcessSummary, getTuiMessages, type TuiMessages } from './i18n.ts';
+import { getTuiMessages, type TuiMessages } from './i18n.ts';
 import { tuiLogoRows, type TerminalLogoMode } from './logo.ts';
 import { renderDrawer, renderFooter } from './tui-drawer.ts';
 import { quotaLines, type QuotaView } from './tui-quota.ts';
@@ -151,9 +151,12 @@ function renderActiveStrip(ctx: TuiRenderContext, available: number): string[] {
   const quota = quotaLines(state.quota, locale, cols - 3, color);
   if (quota.length + lines.length > available) return [...lines, `${r}  ${warning(t.resize, color)}`];
   lines.push(...quota.map((line) => `${r}  ${line}`));
-  if (state.runningProcesses.length > 0 && state.list.accounts.length > 0) {
-    const procLabel = formatProcessSummary(state.runningProcesses, t);
-    const notice = wrapText(`${GLYPH.warn} ${t.processRunning(procLabel)}`, cols - 3);
+  if (
+    state.runningProcesses.some((p) => p.kind === 'codex-cli') &&
+    state.list.accounts.length > 0 &&
+    state.toast?.tone !== 'warn'
+  ) {
+    const notice = wrapText(`${GLYPH.warn} ${t.processRunning('Codex CLI')}`, cols - 3);
     if (lines.length + notice.length <= available) {
       lines.push(...notice.map((line) => `${r}  ${warning(line, color)}`));
     }

@@ -63,6 +63,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let force = false;
   let discardUnsaved = false;
   let restartApp = false;
+  let restartDaemon = false;
   let noColor = false;
   let alias: string | undefined;
   let lang: CliLocale | undefined;
@@ -101,6 +102,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
     if (token === '--restart-app') {
       restartApp = true;
+      continue;
+    }
+    if (token === '--restart-daemon') {
+      restartDaemon = true;
       continue;
     }
     if (token === '--no-color') {
@@ -159,6 +164,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     if (!acceptsSessionFlags && command !== 'remove' && force)
       throw new Error('--force requires use, add, logout or remove.');
     if (command !== 'use' && restartApp) throw new Error('--restart-app requires use.');
+    if (command !== 'use' && restartDaemon) throw new Error('--restart-daemon requires use.');
     const addAlias = alias ?? positionals[0];
     if (command === 'add' && addAlias !== undefined) normalizeAlias(addAlias);
   }
@@ -170,6 +176,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     force,
     discardUnsaved,
     restartApp,
+    restartDaemon,
     noColor,
     alias,
     lang,

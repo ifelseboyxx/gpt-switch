@@ -160,13 +160,14 @@ export function assertExpectedSession(
 export async function detectAndCheckProcessGuard(
   detectProcesses: () => Promise<readonly RunningProcessInfo[]>,
   options: SwitchAccountOptions,
-): Promise<readonly RunningProcessInfo[]> {
+  allowRestartDaemonHint: boolean,
+): Promise<readonly RunningProcessInfo[] | null> {
   let running: readonly RunningProcessInfo[];
   try {
     running = await detectProcesses();
   } catch (err: unknown) {
     if (options.force === true) {
-      return [];
+      return null;
     }
     const detail = sanitizeDiagnosticText(err instanceof Error ? err.message : String(err), 'process probe failed');
     const prompt: SwitchGuardPrompt = {
@@ -181,20 +182,21 @@ export async function detectAndCheckProcessGuard(
           'Operation cancelled because running Codex processes could not be verified.',
         );
       }
-      return [];
+      return null;
     }
     throw new AccountError(
       { code: 'process-probe', detail },
       `Unable to verify whether Codex is running (${detail}). Close active sessions and re-run with --force to override.`,
     );
   }
-  await checkProcessGuard(running, options);
+  await checkProcessGuard(running, options, allowRestartDaemonHint);
   return running;
 }
 
 export async function checkProcessGuard(
   running: readonly RunningProcessInfo[],
   options: SwitchAccountOptions,
+  allowRestartDaemonHint: boolean,
 ): Promise<void> {
   if (running.length === 0 || options.force === true) return;
   const summary = running.map((p) => `${p.kind} (pid ${p.pid})`).join(', ');
@@ -210,9 +212,11 @@ export async function checkProcessGuard(
     }
     return;
   }
+  const canRestartDaemon = allowRestartDaemonHint && running.some((p) => p.kind === 'codex-daemon');
+  const daemonHint = canRestartDaemon ? ' (add --restart-daemon to restart the Codex daemon)' : '';
   throw new AccountError(
-    { code: 'process-running', detail: summary },
-    `Refused to modify credentials while Codex is running (${summary}). Close active sessions first or pass --force.`,
+    { code: 'process-running', detail: summary, ...(canRestartDaemon ? { canRestartDaemon: true } : {}) },
+    `Refused to modify credentials while Codex is running (${summary}). Close active sessions first or pass --force${daemonHint}.`,
   );
 }
 

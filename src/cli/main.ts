@@ -192,6 +192,7 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
         const result = await service.switchAccount(target, {
           ...options,
           restartApp: parsed.restartApp,
+          restartDaemon: parsed.restartDaemon,
           confirmProceed:
             confirmProceed !== undefined
               ? async (prompt) => {

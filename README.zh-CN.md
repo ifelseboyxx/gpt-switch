@@ -79,8 +79,8 @@ irm https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/instal
 从 GitHub Release 安装，任选一条命令。
 
 ```sh
-npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/gpt-switch-0.2.0.tgz
-pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/gpt-switch-0.2.0.tgz
+npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.1/gpt-switch-0.2.1.tgz
+pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.1/gpt-switch-0.2.1.tgz
 ```
 
 ## 快速上手
@@ -107,6 +107,8 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/g
    gpt-switch -
    ```
 
+   在脚本中用 `gpt-switch use work --force --restart-daemon` 切换并重启当前目录的 daemon。`--force` 会跳过进程确认。若重启失败，账号已切换，执行 `codex app-server daemon restart` 即可重试重启。
+
 5. 检查密钥库状态、Codex 存储模式与 vault 完整性。
 
    ```sh
@@ -119,7 +121,8 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/g
 
 | 操作 | 按键和结果 |
 | --- | --- |
-| 切换 | 用方向键或数字键选中目标，按 Enter。已打开的会话重启后才生效。检测到桌面端时，只有在确认界面按 Shift+R 才会同时重启 App。 |
+| 切换 | 用方向键或数字键选中账号，按 Enter。只有后台 daemon 在运行时，切换后自动重启 daemon。 |
+| 有正在运行的终端或桌面端 | 在确认界面按 Enter 切换并重启检测到的桌面端和 daemon，按 `s` 仅切换，按 Esc 取消。已有的 Codex CLI 会话需手动重开。 |
 | 切回 | 按 `u`，与 `gpt-switch -` 一致。只有两个已保存账号时，没有上次切换记录也能切到另一个。 |
 | 查额度 | 在列表中按 `v`，由官方 Codex 联网查询**当前登录**。再次按 `v` 或 Esc 可取消或收起，失败后按 `v` 重试。 |
 | 查看详情 | 按 `i` 查看选中账号的完整身份和当前存储位置，再按 `i` 或 Esc 收起。 |
@@ -157,6 +160,7 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/g
 | `-f, --force` | `use`, `add`, `logout`, `remove` | 忽略进程检测警告。在交互终端执行 `remove` 时跳过确认。 |
 | `--discard-unsaved` | `use`, `add`, `logout` | 跳过未保存会话拦截，直接覆盖或清空当前登录。 |
 | `--restart-app` | `use` | 切换后温和重启运行中的 Codex 桌面应用（不使用 `SIGKILL`）。 |
+| `--restart-daemon` | `use` | 切换后调用 `codex app-server daemon restart` 重启运行中的 Codex 后台守护进程。 |
 | `--json` | 各子命令 | 将脱敏 JSON 写入标准输出。`add` 仍需交互终端，提示写入标准错误。 |
 | `--no-color` | 全部 | 禁用 ANSI 颜色和终端图标。 |
 
@@ -197,12 +201,12 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.0/g
 
 每次切换均在独占 `.lock` 内执行，包含以下保护：
 
-1. 探测运行中的 `codex` CLI 与 `Codex.app` 或 `Codex.exe`。运行中的 Codex 进程不会热加载新凭据，未确认且未传 `--force` 时拒绝覆盖。
+1. 检查运行中的 Codex 进程。在 macOS 和 Linux 上，通过 `$CODEX_HOME/app-server-daemon/daemon.pid` 识别当前目录的受管 daemon。只有该 daemon 在运行时，交互式列表直接切换并重启它。命令行的 `use` 仍需确认或传入 `--force`。
 2. 当前登录尚未归档到 `gpt-switch-vault` 时拦截切换，避免丢失会话，除非先执行 `save` 或显式传入 `--discard-unsaved`。
 3. 若当前已保存账号的 `payloadFingerprint` 发生漂移（例如 Codex 已刷新 `refresh_token`），切换前先将新凭据回写到 `gpt-switch-vault` 并读回校验。
 4. 写入目标账号前校验其 vault 身份与指纹，写入后再次读回激活槽位校验 SHA-256 `payloadFingerprint`。
 5. 若写入校验或更新 `accounts.json` 失败，自动回滚至原凭据；若期间检测到第三方并发执行了 `codex login`，则保留新登录不覆盖。
-6. 指定 `--restart-app` 时，在 5 秒窗口内温和关闭桌面端（macOS 使用 `osascript` 退出与 `SIGTERM` 并重新打开 `Codex.app`，Linux 发送 `SIGTERM`，Windows 调用 `CloseMainWindow()`），不使用 `SIGKILL`。
+6. 指定 `--restart-app` 时，在 5 秒窗口内温和关闭桌面端（macOS 使用 `osascript` 退出与 `SIGTERM` 并重新打开 `Codex.app`，Linux 发送 `SIGTERM`，Windows 调用 `CloseMainWindow()`），不使用 `SIGKILL`。指定 `--restart-daemon` 时，在对应 `CODEX_HOME` 下调用 `codex app-server daemon restart`，确保新开的 Codex CLI 会话读取新凭据。
 
 ## 文档与开发
 

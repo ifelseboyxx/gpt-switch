@@ -62,13 +62,12 @@ export async function handleModalKey(
     }
     return;
   }
-  const restartApp = key === 'R' && mode.processes.some((p) => p.kind === 'codex-app');
-  if (enter || lower === 's' || restartApp) {
-    await actions.executeSwitch(target, {
-      force: true,
-      autoSaveUnsaved: mode.autoSaveUnsaved,
-      expectedActiveFingerprint,
-      restartApp,
-    });
-  }
+  if (!enter && lower !== 's') return;
+  await actions.executeSwitch(target, {
+    force: true,
+    autoSaveUnsaved: mode.autoSaveUnsaved,
+    expectedActiveFingerprint,
+    restartApp: enter && mode.processes.some((p) => p.kind === 'codex-app'),
+    restartDaemon: enter && mode.processes.some((p) => p.kind === 'codex-daemon'),
+  });
 }

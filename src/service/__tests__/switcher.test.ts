@@ -272,7 +272,11 @@ void describe('AccountSwitcherService', () => {
       h.setProcesses([]);
       h.setProbeError(new Error('ps unavailable'));
       await expectAccountError(() => h.service.switchAccount('a'), 'process-probe');
-      assert.equal((await h.service.switchAccount('a', { force: true })).changed, true);
+      const unverified = await h.service.switchAccount('a', { force: true, restartDaemon: true });
+      assert.equal(unverified.changed, true);
+      assert.equal(unverified.processProbeFailed, true);
+      assert.equal(unverified.daemonRestarted, false);
+      assert.equal(unverified.daemonRestartReason, undefined);
       h.setProbeError(null);
 
       await h.activeStore.write(unsavedRaw);

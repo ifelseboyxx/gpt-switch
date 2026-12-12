@@ -8,7 +8,7 @@ import type {
   SwitchAccountOptions,
 } from '../types.ts';
 import { formatDiagnostic, isAliasInputError } from './diagnostics.ts';
-import { formatAppRestartReason, type TuiMessages } from './i18n.ts';
+import { formatAppRestartReason, formatDaemonRestartReason, formatPendingRestart, type TuiMessages } from './i18n.ts';
 import { createGuidedAddController } from './tui-add-actions.ts';
 import type { TuiMode, TuiToast, UnsavedDecision } from './tui-view.ts';
 import { GLYPH, formatSessionIdentity } from './ui-tokens.ts';
@@ -23,7 +23,7 @@ export interface TuiSessionContext {
   setMode(mode: TuiMode): void;
   setBusy(busy: boolean): void;
   isClosed(): boolean;
-  setExitSummary(summary: string): void;
+  reportResult(tone: 'ok' | 'warn', text: string): void;
   getPreparedAdd(): PreparedAddSession | null;
   setPreparedAdd(prepared: PreparedAddSession | null): void;
   suggestedSaveAlias(): string | null;
@@ -39,7 +39,10 @@ export interface TuiSessionContext {
 export interface TuiActions {
   executeSwitch(
     target: AccountRecord,
-    opts: Pick<SwitchAccountOptions, 'force' | 'autoSaveUnsaved' | 'restartApp' | 'expectedActiveFingerprint'>,
+    opts: Pick<
+      SwitchAccountOptions,
+      'force' | 'confirmProceed' | 'autoSaveUnsaved' | 'restartApp' | 'restartDaemon' | 'expectedActiveFingerprint'
+    >,
   ): Promise<void>;
   startSwitchFlow(target: AccountRecord): Promise<void>;
   confirmSwitchUnsaved(target: AccountRecord, opts: UnsavedDecision): Promise<void>;
@@ -59,6 +62,10 @@ export interface ProcessProbeOutcome {
   readonly cancelled: boolean;
   readonly processes: readonly RunningProcessInfo[];
   readonly probeFailed: boolean;
+}
+
+export function hasOnlyDaemon(processes: readonly RunningProcessInfo[]): boolean {
+  return processes.length > 0 && processes.every((p) => p.kind === 'codex-daemon');
 }
 
 export function createTuiActions(ctx: TuiSessionContext): TuiActions {
@@ -151,9 +158,17 @@ export function createTuiActions(ctx: TuiSessionContext): TuiActions {
           t.toastAppRestartReason(formatAppRestartReason(result.appRestartReason, result.runningProcesses, locale)),
         );
       }
-      const summaryLine = parts.join(` ${GLYPH.dot} `);
-      ctx.setExitSummary(summaryLine);
-      ctx.setToast(result.appRestartReason !== undefined ? 'warn' : 'ok', summaryLine);
+      if (result.daemonRestarted) {
+        parts.push(t.toastRestartedDaemon);
+      }
+      if (result.daemonRestartReason !== undefined) {
+        parts.push(formatDaemonRestartReason(result.daemonRestartReason, result.runningProcesses, locale));
+      }
+      const pending = formatPendingRestart(result, locale);
+      if (pending !== null) parts.push(pending);
+      const hasWarning =
+        pending !== null || result.appRestartReason !== undefined || result.daemonRestartReason !== undefined;
+      ctx.reportResult(hasWarning ? 'warn' : 'ok', parts.join(` ${GLYPH.dot} `));
       ctx.triggerSettleHighlight(result.target.id);
     } catch (err: unknown) {
       await reportActionFailure(err, 'Switch failed.');
@@ -166,6 +181,17 @@ export function createTuiActions(ctx: TuiSessionContext): TuiActions {
   const proceedSwitchAfterUnsavedCheck = async (target: AccountRecord, opts: UnsavedDecision): Promise<void> => {
     const probe = await probeProcessesForAction();
     if (probe.cancelled) return;
+    if (hasOnlyDaemon(probe.processes)) {
+      await executeSwitch(target, {
+        ...opts,
+        restartDaemon: true,
+        confirmProceed: (prompt) =>
+          Promise.resolve(
+            prompt.reason === 'running-processes' && prompt.processes !== undefined && hasOnlyDaemon(prompt.processes),
+          ),
+      });
+      return;
+    }
     if (probe.probeFailed || probe.processes.length > 0) {
       ctx.setMode({
         kind: 'confirm-switch-running',
@@ -274,8 +300,7 @@ export function createTuiActions(ctx: TuiSessionContext): TuiActions {
         ctx.clearSpinner();
         await ctx.refreshState(saved.account.id);
         const msg = t.toastSaved(saved.created, saved.account.alias);
-        ctx.setExitSummary(msg);
-        ctx.setToast('ok', msg);
+        ctx.reportResult('ok', msg);
         ctx.triggerSettleHighlight(saved.account.id);
       } else if (curMode.purpose === 'rename') {
         if (rawValue.length === 0) {
@@ -289,8 +314,7 @@ export function createTuiActions(ctx: TuiSessionContext): TuiActions {
         ctx.clearSpinner();
         await ctx.refreshState(renamed.account.id);
         const message = t.toastRenamed(renamed.previousAlias, renamed.account.alias);
-        ctx.setExitSummary(message);
-        ctx.setToast('ok', message);
+        ctx.reportResult('ok', message);
       } else if (curMode.purpose === 'add-alias') {
         const prepared = ctx.getPreparedAdd();
         if (prepared === null) {
@@ -307,8 +331,7 @@ export function createTuiActions(ctx: TuiSessionContext): TuiActions {
         ctx.clearSpinner();
         await ctx.refreshState(saved.account.id);
         const msg = t.toastAdded(saved.account.alias);
-        ctx.setExitSummary(msg);
-        ctx.setToast('ok', msg);
+        ctx.reportResult('ok', msg);
         ctx.triggerSettleHighlight(saved.account.id);
       }
     } catch (err: unknown) {
@@ -336,8 +359,7 @@ export function createTuiActions(ctx: TuiSessionContext): TuiActions {
       const note = removed.wasActive
         ? t.toastRemovedActive(removed.removed.alias)
         : t.toastRemoved(removed.removed.alias);
-      ctx.setExitSummary(note);
-      ctx.setToast('ok', note);
+      ctx.reportResult('ok', note);
     } catch (err: unknown) {
       await reportActionFailure(err, 'Remove failed.');
     } finally {

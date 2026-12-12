@@ -110,7 +110,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   const codexHome = activeStore.codexHome;
   const switchHome = resolveScopedSwitchHome(deps.switchHome, codexHome, env);
   const vaultService = deps.vaultService ?? VAULT_KEYRING_SERVICE;
-  const detectProcesses = deps.detectProcesses ?? (() => detectRunningCodexProcesses({ platform }));
+  const detectProcesses = deps.detectProcesses ?? (() => detectRunningCodexProcesses({ platform, codexHome }));
 
   const checks: DoctorCheck[] = [];
 
@@ -249,11 +249,15 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   try {
     const running = await detectProcesses();
     if (running.length > 0) {
+      const detailList = running.map((p) => `${p.kind} (pid ${p.pid})`).join(', ');
+      const hasDaemon = running.some((p) => p.kind === 'codex-daemon');
       checks.push({
         id: 'running-processes',
         severity: 'warn',
         summary: `Detected ${running.length} running Codex process${running.length === 1 ? '' : 'es'}`,
-        detail: running.map((p) => `${p.kind} (pid ${p.pid})`).join(', '),
+        detail: hasDaemon
+          ? `${detailList}. If you switched without restarting the daemon, run "codex app-server daemon restart".`
+          : detailList,
       });
     } else {
       checks.push({

@@ -32,6 +32,7 @@ export interface CliMessages {
   readonly switchAutoSavedUnsaved: (alias: string) => string;
   readonly switchAutoSyncedPrev: (alias: string) => string;
   readonly switchRestartedApp: string;
+  readonly switchRestartedDaemon: string;
   readonly renameResult: (fromAlias: string, toAlias: string) => string;
   readonly removeResult: (label: string) => string;
   readonly removeKeptActive: string;
@@ -90,6 +91,7 @@ const EN_FLAG_ROWS: readonly (readonly [string, string])[] = [
   ['-f, --force', 'Bypass running-process guard (or remove prompt)'],
   ['    --discard-unsaved', 'Allow switching/logging out without saving an unsaved session'],
   ['    --restart-app', 'Gracefully restart Codex desktop app after switching'],
+  ['    --restart-daemon', 'Restart Codex managed app-server daemon after switching'],
   ['    --json', 'Emit machine-readable JSON (never includes secrets)'],
   ['    --no-color', 'Disable ANSI colors and animations'],
   ['-h, --help', 'Show this help message'],
@@ -116,6 +118,7 @@ const ZH_FLAG_ROWS: readonly (readonly [string, string])[] = [
   ['-f, --force', '忽略运行中进程提醒（或跳过 remove 交互确认）'],
   ['    --discard-unsaved', '允许在当前会话未保存时直接切换或登出'],
   ['    --restart-app', '切换后优雅重启 Codex 桌面端'],
+  ['    --restart-daemon', '切换后重启 Codex 后台 app-server daemon'],
   ['    --json', '输出结构化 JSON（永不含原始 Token 或 API Key）'],
   ['    --no-color', '关闭 ANSI 颜色与动效'],
   ['-h, --help', '显示帮助信息'],
@@ -159,6 +162,7 @@ const EN_CLI: CliMessages = {
   switchAutoSavedUnsaved: (alias) => `  Auto-saved previous unsaved session as "${alias}" in OS keyring vault.`,
   switchAutoSyncedPrev: (alias) => `  Auto-synced refreshed credential for "${alias}" before switching.`,
   switchRestartedApp: '  Restarted Codex.app.',
+  switchRestartedDaemon: '  Restarted Codex daemon.',
   renameResult: (fromAlias, toAlias) => `Renamed "${fromAlias}" ${GLYPH.arrow} "${toAlias}".`,
   removeResult: (label) => `Removed ${label} from OS keyring vault.`,
   removeKeptActive: `  Active Codex session was left intact; run "${APP_NAME} logout" to sign out too.`,
@@ -235,6 +239,7 @@ const ZH_CLI: CliMessages = {
   switchAutoSavedUnsaved: (alias) => `  切换前已自动将未保存会话归档为 "${alias}"。`,
   switchAutoSyncedPrev: (alias) => `  切换前已自动同步 "${alias}" 刷新后的凭据。`,
   switchRestartedApp: '  已重启 Codex.app。',
+  switchRestartedDaemon: '  已重启 Codex daemon。',
   renameResult: (fromAlias, toAlias) => `已重命名 "${fromAlias}" ${GLYPH.arrow} "${toAlias}"。`,
   removeResult: (label) => `已从系统钥匙串 Vault 删除 ${label}。`,
   removeKeptActive: `  当前 Codex 活跃登录态保持不变；如需登出请运行 "${APP_NAME} logout"。`,

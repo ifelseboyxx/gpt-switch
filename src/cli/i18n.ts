@@ -3,9 +3,12 @@ import type {
   CodexActiveLocation,
   CodexStoreMode,
   RunningProcessInfo,
+  SwitchAccountResult,
   SwitchProgressPhase,
 } from '../types.ts';
 import { GLYPH } from './ui-tokens.ts';
+
+export const DAEMON_RESTART_COMMAND = 'codex app-server daemon restart';
 
 const VALID_EN_TAGS: ReadonlySet<string> = new Set(['en', 'en-us', 'en-gb']);
 const VALID_ZH_TAGS: ReadonlySet<string> = new Set(['zh', 'zh-cn', 'zh-hans', 'zh-hant', 'zh-tw', 'zh-hk']);
@@ -36,6 +39,36 @@ export function formatAppRestartReason(
     return '未检测到正在运行的 Codex 桌面端，请手动打开。';
   }
   return `请手动重启 Codex 桌面端。系统提示：${reason}`;
+}
+
+export function formatDaemonRestartReason(
+  reason: string,
+  processes: readonly RunningProcessInfo[],
+  locale: CliLocale,
+): string {
+  if (!processes.some((p) => p.kind === 'codex-daemon')) {
+    return locale === 'en' ? reason : '未检测到正在运行的 Codex daemon。';
+  }
+  const hint = getTuiMessages(locale).switchRestartDaemonHint;
+  return locale === 'en' ? hint + ' ' + reason : hint + '系统提示：' + reason;
+}
+
+export function formatPendingRestart(result: SwitchAccountResult, locale: CliLocale): string | null {
+  const t = getTuiMessages(locale);
+  if (result.processProbeFailed) {
+    return locale === 'zh'
+      ? '无法确认进程状态。请手动重启运行中的 Codex 会话和 daemon。'
+      : 'Could not check processes. Restart any running Codex sessions and daemon manually.';
+  }
+  const desktopHandled = result.appRestarted || result.appRestartReason !== undefined;
+  const daemonHandled = result.daemonRestarted || result.daemonRestartReason !== undefined;
+  const remaining = result.runningProcesses.filter(
+    (p) => (!desktopHandled || p.kind !== 'codex-app') && (!daemonHandled || p.kind !== 'codex-daemon'),
+  );
+  if (remaining.length === 0) return null;
+  const summary = t.processRunning(formatProcessSummary(remaining, t));
+  if (!remaining.some((p) => p.kind === 'codex-daemon')) return summary;
+  return summary + (locale === 'zh' ? '' : ' ') + t.switchRestartDaemonHint;
 }
 
 export function formatActiveLocationLabel(location: CodexActiveLocation, locale: CliLocale = 'en'): string {
@@ -73,7 +106,7 @@ export interface TuiMessages {
   readonly tagRefreshedAutoSync: string;
   readonly tagUnsaved: string;
   readonly notSignedIn: string;
-  readonly processBoth: string;
+  readonly processJoin: (labels: readonly string[]) => string;
   readonly processProbeUnknown: string;
   readonly processRunning: (procLabel: string) => string;
   readonly emptySignedInSaveHint: (aliasHint: string) => string;
@@ -98,7 +131,10 @@ export interface TuiMessages {
   readonly footerRemoveConfirm: string;
   readonly footerRemoveKeep: string;
   readonly footerRunningApp: string;
+  readonly footerRunningDaemon: string;
+  readonly footerRunningAppAndDaemon: string;
   readonly footerRunningCli: string;
+  readonly footerSwitchOnly: string;
   readonly footerAddRunning: string;
   readonly footerGuidedCancel: (previousLabel: string | null) => string;
   readonly footerWorking: string;
@@ -109,6 +145,7 @@ export interface TuiMessages {
   readonly footerMove: string;
   readonly footerMoveCompact: string;
   readonly footerSwitch: string;
+  readonly switchRestartDaemonHint: string;
   readonly footerSync: string;
   readonly footerSave: string;
   readonly footerUndo: (alias: string) => string;
@@ -127,6 +164,7 @@ export interface TuiMessages {
   readonly toastSynced: (alias: string) => string;
   readonly toastRestartedApp: string;
   readonly toastAppRestartReason: (reason: string) => string;
+  readonly toastRestartedDaemon: string;
   readonly toastNoActiveSessionSave: string;
   readonly toastCancelledAddRestored: (alias: string) => string;
   readonly toastCancelledAdd: string;
@@ -149,11 +187,12 @@ export function formatProcessSummary(
   probeFailed?: boolean,
 ): string {
   if (probeFailed === true) return t.processProbeUnknown;
-  const hasApp = procs.some((p) => p.kind === 'codex-app');
-  const hasCli = procs.some((p) => p.kind === 'codex-cli');
-  if (hasApp && hasCli) return t.processBoth;
-  if (hasApp) return 'Codex.app';
-  return 'Codex CLI';
+  const labels: string[] = [];
+  if (procs.some((p) => p.kind === 'codex-app')) labels.push('Codex.app');
+  if (procs.some((p) => p.kind === 'codex-daemon')) labels.push('Codex daemon');
+  if (procs.some((p) => p.kind === 'codex-cli')) labels.push('Codex CLI');
+  if (labels.length === 0) return 'Codex CLI';
+  return t.processJoin(labels);
 }
 
 const EN_TUI: TuiMessages = {
@@ -178,7 +217,8 @@ const EN_TUI: TuiMessages = {
   tagRefreshedAutoSync: ` ${GLYPH.dot} refreshed (auto-syncs)`,
   tagUnsaved: 'Unsaved',
   notSignedIn: 'Not signed in',
-  processBoth: 'Codex.app & Codex CLI',
+  processJoin: (labels) =>
+    labels.length <= 1 ? (labels[0] ?? '') : `${labels.slice(0, -1).join(', ')} & ${labels[labels.length - 1] ?? ''}`,
   processProbeUnknown: 'Codex process status unknown',
   processRunning: (procLabel) => `Restart ${procLabel} after switching.`,
   emptySignedInSaveHint: (aliasHint) => `Press Enter to save as "${aliasHint}" or choose another alias.`,
@@ -202,8 +242,11 @@ const EN_TUI: TuiMessages = {
   footerInput: '[Enter] Confirm  [Esc] Cancel',
   footerRemoveConfirm: '[y] Remove',
   footerRemoveKeep: '[n / Esc] Keep',
-  footerRunningApp: '[Enter] Switch only  [Shift+R] Switch & restart App  [Esc] Cancel',
+  footerRunningApp: '[Enter] Switch & restart App',
+  footerRunningDaemon: '[Enter] Switch & restart daemon',
+  footerRunningAppAndDaemon: '[Enter] Switch & restart App/daemon',
   footerRunningCli: '[Enter] Switch only  [Esc] Cancel',
+  footerSwitchOnly: '[s] Switch only  [Esc] Cancel',
   footerAddRunning: '[Enter] Continue add  [Esc] Cancel',
   footerGuidedCancel: (previousLabel) =>
     `[Esc] Cancel${previousLabel !== null ? ` & try to restore "${previousLabel}"` : ''}`,
@@ -215,6 +258,7 @@ const EN_TUI: TuiMessages = {
   footerMove: '[↑↓/1-9] Move',
   footerMoveCompact: '↑↓',
   footerSwitch: '[Enter] Switch',
+  switchRestartDaemonHint: `Run "${DAEMON_RESTART_COMMAND}".`,
   footerSync: '[Enter] Sync',
   footerSave: '[s] Save',
   footerUndo: (alias) => `[u] Switch back to ${alias}`,
@@ -233,6 +277,7 @@ const EN_TUI: TuiMessages = {
   toastSynced: (alias) => `synced "${alias}"`,
   toastRestartedApp: 'restarted App',
   toastAppRestartReason: (reason) => `App restart ${GLYPH.dot} ${reason}`,
+  toastRestartedDaemon: 'restarted daemon',
   toastNoActiveSessionSave: 'No active Codex session found. Run "codex login" first.',
   toastCancelledAddRestored: (alias) => `Cancelled add ${GLYPH.dot} restored "${alias}".`,
   toastCancelledAdd: 'Cancelled add flow.',
@@ -263,6 +308,8 @@ const EN_TUI: TuiMessages = {
         return 'Verifying readback digest...';
       case 'restarting-app':
         return 'Gracefully restarting Codex desktop app...';
+      case 'restarting-daemon':
+        return 'Restarting Codex daemon...';
     }
   },
 };
@@ -289,7 +336,8 @@ const ZH_TUI: TuiMessages = {
   tagRefreshedAutoSync: ` ${GLYPH.dot} 已刷新（切号自动同步）`,
   tagUnsaved: '未保存',
   notSignedIn: '未登录',
-  processBoth: 'Codex.app 与 Codex CLI',
+  processJoin: (labels) =>
+    labels.length <= 1 ? (labels[0] ?? '') : `${labels.slice(0, -1).join('、')} 与 ${labels[labels.length - 1] ?? ''}`,
   processProbeUnknown: '无法确认 Codex 进程状态',
   processRunning: (procLabel) => `切换后请重启 ${procLabel}。`,
   emptySignedInSaveHint: (aliasHint) => `按 Enter 保存为 "${aliasHint}"，也可修改别名。`,
@@ -313,8 +361,11 @@ const ZH_TUI: TuiMessages = {
   footerInput: '[Enter] 确认  [Esc] 取消',
   footerRemoveConfirm: '[y] 删除',
   footerRemoveKeep: '[n / Esc] 保留',
-  footerRunningApp: '[Enter] 仅切换  [Shift+R] 切换并重启 App  [Esc] 取消',
+  footerRunningApp: '[Enter] 切换并重启 App',
+  footerRunningDaemon: '[Enter] 切换并重启 daemon',
+  footerRunningAppAndDaemon: '[Enter] 切换并重启 App 与 daemon',
   footerRunningCli: '[Enter] 仅切换  [Esc] 取消',
+  footerSwitchOnly: '[s] 仅切换  [Esc] 取消',
   footerAddRunning: '[Enter] 仍要继续  [Esc] 取消',
   footerGuidedCancel: (previousLabel) => `[Esc] 取消${previousLabel !== null ? `并尝试恢复 "${previousLabel}"` : ''}`,
   footerWorking: '处理中...',
@@ -325,6 +376,7 @@ const ZH_TUI: TuiMessages = {
   footerMove: '[↑↓/1-9] 移动',
   footerMoveCompact: '↑↓',
   footerSwitch: '[Enter] 切换',
+  switchRestartDaemonHint: `请执行 "${DAEMON_RESTART_COMMAND}"。`,
   footerSync: '[Enter] 同步',
   footerSave: '[s] 保存',
   footerUndo: (alias) => `[u] 切回 ${alias}`,
@@ -343,6 +395,7 @@ const ZH_TUI: TuiMessages = {
   toastSynced: (alias) => `已同步 "${alias}"`,
   toastRestartedApp: '已重启 App',
   toastAppRestartReason: (reason) => `App 重启 ${GLYPH.dot} ${reason}`,
+  toastRestartedDaemon: '已重启 daemon',
   toastNoActiveSessionSave: '未检测到活跃 Codex 会话，请先运行 "codex login"。',
   toastCancelledAddRestored: (alias) => `已取消添加 ${GLYPH.dot} 已恢复 "${alias}"。`,
   toastCancelledAdd: '已取消添加流程。',
@@ -370,6 +423,8 @@ const ZH_TUI: TuiMessages = {
         return '正在回读校验摘要...';
       case 'restarting-app':
         return '正在重启 Codex 桌面端...';
+      case 'restarting-daemon':
+        return '正在重启 Codex daemon...';
     }
   },
 };

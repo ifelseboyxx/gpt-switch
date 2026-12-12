@@ -111,7 +111,7 @@ export type CommandRunner = (
   options?: CommandRunOptions,
 ) => Promise<CommandResult>;
 
-export type CodexProcessKind = 'codex-cli' | 'codex-app';
+export type CodexProcessKind = 'codex-cli' | 'codex-app' | 'codex-daemon';
 
 export interface RunningProcessInfo {
   readonly pid: number;
@@ -148,7 +148,8 @@ export type SwitchProgressPhase =
   | 'syncing-previous'
   | 'writing-active'
   | 'verifying'
-  | 'restarting-app';
+  | 'restarting-app'
+  | 'restarting-daemon';
 
 export interface SwitchAccountOptions {
   readonly expectedActiveFingerprint?: string | null;
@@ -156,6 +157,7 @@ export interface SwitchAccountOptions {
   readonly discardUnsaved?: boolean;
   readonly autoSaveUnsaved?: boolean;
   readonly restartApp?: boolean;
+  readonly restartDaemon?: boolean;
   readonly now?: () => Date;
   readonly confirmProceed?: (warning: SwitchGuardPrompt) => Promise<boolean>;
   readonly onPhase?: (phase: SwitchProgressPhase, detail?: string) => void;
@@ -178,8 +180,11 @@ export interface SwitchAccountResult {
   readonly autoSavedPrevious: boolean;
   readonly autoSavedUnsavedAccount?: AccountRecord | null;
   readonly runningProcesses: readonly RunningProcessInfo[];
+  readonly processProbeFailed?: true;
   readonly appRestarted: boolean;
   readonly appRestartReason?: string;
+  readonly daemonRestarted: boolean;
+  readonly daemonRestartReason?: string;
 }
 
 export interface RenameAccountResult {
@@ -237,6 +242,7 @@ export interface PlatformKeyringOptions {
 }
 
 export interface ProcessDetectorOptions {
+  readonly codexHome?: string;
   readonly platform?: NodeJS.Platform;
   readonly runCommand?: CommandRunner;
   readonly selfPid?: number;
@@ -255,6 +261,18 @@ export interface RestartDesktopOptions {
   readonly detectProcesses?: (options?: { readonly timeoutMs?: number }) => Promise<readonly RunningProcessInfo[]>;
 }
 
+export interface RestartDaemonResult {
+  readonly restarted: boolean;
+  readonly reason: string;
+}
+
+export interface RestartDaemonOptions {
+  readonly codexHome: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly runCommand?: CommandRunner;
+  readonly timeoutMs?: number;
+}
+
 export interface SwitcherServiceDeps {
   readonly keyring: KeyringBackend;
   readonly activeStore?: CodexActiveStore;
@@ -265,6 +283,9 @@ export interface SwitcherServiceDeps {
   readonly platform?: NodeJS.Platform;
   readonly detectProcesses?: () => Promise<readonly RunningProcessInfo[]>;
   readonly restartDesktopApp?: (
+    processes: readonly RunningProcessInfo[],
+  ) => Promise<{ restarted: boolean; reason?: string }>;
+  readonly restartDaemon?: (
     processes: readonly RunningProcessInfo[],
   ) => Promise<{ restarted: boolean; reason?: string }>;
 }
@@ -335,6 +356,7 @@ export interface ParsedCliArgs {
   readonly force: boolean;
   readonly discardUnsaved: boolean;
   readonly restartApp: boolean;
+  readonly restartDaemon: boolean;
   readonly noColor: boolean;
   readonly alias?: string;
   readonly lang?: CliLocale;
@@ -367,7 +389,12 @@ export type AccountIssue =
   | { readonly code: 'account-missing'; readonly query: string; readonly suggestion: string | undefined }
   | { readonly code: 'ambiguous-email'; readonly query: string; readonly count: number }
   | {
-      readonly code: 'process-probe' | 'process-running' | 'unsaved' | 'ephemeral-store' | 'unsupported-store';
+      readonly code: 'process-running';
+      readonly detail: string;
+      readonly canRestartDaemon?: boolean;
+    }
+  | {
+      readonly code: 'process-probe' | 'unsaved' | 'ephemeral-store' | 'unsupported-store';
       readonly detail: string;
     }
   | {

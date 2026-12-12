@@ -177,11 +177,11 @@ void describe('Interactive TUI session workflows', () => {
       const appPrompt = await press('\r');
       assert.match(appPrompt, /Codex\.app is running/);
       assert.match(appPrompt, /Switch & restart App/);
-      const switchedOnly = await press('\r');
+      const switchedOnly = await press('s');
       assert.doesNotMatch(switchedOnly, /Reopen Codex manually/);
       await press('3');
       await press('\r');
-      const appSwitched = await press('R');
+      const appSwitched = await press('\r');
       assert.match(appSwitched, /Switched work -> personal/);
       assert.match(appSwitched, /Reopen Codex manually/);
       assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'personal');

@@ -16,7 +16,7 @@ import { handleModalKey } from './tui-modal.ts';
 import { queryQuota, type QuotaView } from './tui-quota.ts';
 import { layoutTuiFrame } from './tui-view.ts';
 import type { TuiMode, TuiToast, TuiViewState, TuiViewport } from './tui-view.ts';
-import { GLYPH, success } from './ui-tokens.ts';
+import { GLYPH, success, warning } from './ui-tokens.ts';
 
 export interface TuiIo {
   readonly readQuota?: typeof readCodexQuota;
@@ -160,7 +160,7 @@ export async function runInteractiveTui(service: AccountSwitcherService, io: Tui
     clearToastTimer();
     toast = { tone, text, settled: false };
     draw();
-    if (!reducedMotion && tone !== 'err') {
+    if (!reducedMotion && tone !== 'err' && tone !== 'warn') {
       toastTimer = setTimeout(() => {
         if (!closed && toast !== null && toast.text === text) {
           toast = { ...toast, settled: true };
@@ -222,8 +222,10 @@ export async function runInteractiveTui(service: AccountSwitcherService, io: Tui
       busy = next;
     },
     isClosed: () => closed,
-    setExitSummary: (summary) => {
-      exitSummary = summary;
+    reportResult: (tone, text) => {
+      const badge = tone === 'warn' ? warning(GLYPH.warn, io.color) : success(GLYPH.ok, io.color);
+      exitSummary = badge + ' ' + text;
+      setToast(tone, text);
     },
     getPreparedAdd: () => activePreparedAdd,
     setPreparedAdd: (prepared) => {
@@ -258,7 +260,7 @@ export async function runInteractiveTui(service: AccountSwitcherService, io: Tui
       io.stdin.pause();
       surface.leave();
       if (exitSummary !== null) {
-        io.stdout.write(`${success(GLYPH.ok, io.color)} ${exitSummary}\n`);
+        io.stdout.write(`${exitSummary}\n`);
       }
       resolve(exitCode);
     };

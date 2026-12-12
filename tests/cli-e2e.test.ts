@@ -99,7 +99,7 @@ void describe('dist/cli.mjs and dist/index.mjs end-to-end', () => {
   void it('prints version and help from bundled dist/cli.mjs', () => {
     const ver = runDistCli(['--version'], { PATH: process.env.PATH ?? '' });
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout.trim(), 'gpt-switch 0.2.0');
+    assert.equal(ver.stdout.trim(), 'gpt-switch 0.2.1');
 
     const help = runDistCli(['--help'], { PATH: process.env.PATH ?? '' });
     assert.equal(help.status, 0);
@@ -114,7 +114,7 @@ void describe('dist/cli.mjs and dist/index.mjs end-to-end', () => {
   void it('imports dist/index.mjs cleanly as a zero-dependency library', async () => {
     const api = (await import(DIST_INDEX)) as Record<string, unknown>;
     assert.equal(api.APP_NAME, 'gpt-switch');
-    assert.equal(api.APP_VERSION, '0.2.0');
+    assert.equal(api.APP_VERSION, '0.2.1');
     assert.equal(typeof api.createMemoryKeyring, 'function');
     assert.equal(typeof api.createCodexActiveStore, 'function');
     assert.equal(typeof api.createAccountSwitcherService, 'function');

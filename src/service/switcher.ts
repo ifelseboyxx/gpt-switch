@@ -8,7 +8,7 @@ import { resolveLockPath, resolveSwitchHome } from '../core/paths.ts';
 import { decodeCodexCredentialOffline, deriveProfileId, formatCredentialIdentity } from '../core/token-codec.ts';
 import { deleteVaultSecret, readVaultSecret } from '../keyring/chunked.ts';
 import { detectRunningCodexProcesses } from '../process/detector.ts';
-import { restartDesktopAppGracefully } from '../process/restart.ts';
+import { restartCodexDaemon, restartDesktopAppGracefully } from '../process/restart.ts';
 import {
   findAccountByCredential,
   readAccountIndexSync,
@@ -82,10 +82,41 @@ export function createAccountSwitcherService(deps: SwitcherServiceDeps): Account
   const switchHome = resolveScopedSwitchHome(deps.switchHome, codexHome, env);
   const vaultService = deps.vaultService ?? VAULT_KEYRING_SERVICE;
   const lockPath = resolveLockPath(switchHome);
-  const detectProcesses = deps.detectProcesses ?? (() => detectRunningCodexProcesses({ platform }));
+  const detectProcesses = deps.detectProcesses ?? (() => detectRunningCodexProcesses({ platform, codexHome }));
   const restartDesktop =
     deps.restartDesktopApp ??
     ((procs: readonly RunningProcessInfo[]) => restartDesktopAppGracefully(procs, { platform }));
+  const restartDaemon =
+    deps.restartDaemon ?? ((procs: readonly RunningProcessInfo[]) => restartCodexDaemon(procs, { codexHome, env }));
+
+  const runOptionalRestart = async (
+    target: 'app' | 'daemon',
+    running: readonly RunningProcessInfo[] | null,
+    options: SwitchAccountOptions,
+  ): Promise<{ readonly restarted: boolean; readonly reason?: string }> => {
+    const desktop = target === 'app';
+    const requested = desktop ? options.restartApp : options.restartDaemon;
+    if (!requested || running === null) return { restarted: false };
+    if (!running.some((p) => p.kind === `codex-${target}`)) {
+      const reason = desktop
+        ? 'No running desktop app detected. Open Codex manually.'
+        : 'No running Codex daemon detected.';
+      return { restarted: false, reason };
+    }
+    const execute = desktop ? restartDesktop : restartDaemon;
+    const fallback = desktop ? 'Restart Codex manually.' : 'Daemon restart failed.';
+    options.onPhase?.(`restarting-${target}`);
+    try {
+      const res = await execute(running);
+      if (res.restarted) return { restarted: true };
+      return { restarted: false, reason: sanitizeDiagnosticText(res.reason ?? '', fallback) };
+    } catch (err: unknown) {
+      return {
+        restarted: false,
+        reason: sanitizeDiagnosticText(err instanceof Error ? err.message : String(err), fallback),
+      };
+    }
+  };
 
   const readActive = async (): Promise<CodexActiveReadResult> => {
     try {
@@ -261,6 +292,7 @@ export function createAccountSwitcherService(deps: SwitcherServiceDeps): Account
             autoSavedUnsavedAccount: null,
             runningProcesses: [],
             appRestarted: false,
+            daemonRestarted: false,
           };
         }
 
@@ -274,7 +306,7 @@ export function createAccountSwitcherService(deps: SwitcherServiceDeps): Account
           await checkUnsavedActiveGuard(activeStatus.credential, options);
         }
 
-        const running = await detectAndCheckProcessGuard(detectProcesses, options);
+        const running = await detectAndCheckProcessGuard(detectProcesses, options, true);
 
         let previousAccount = activeStatus.matchedAccount;
         let autoSavedUnsavedAccount: AccountRecord | null = null;
@@ -332,25 +364,8 @@ export function createAccountSwitcherService(deps: SwitcherServiceDeps): Account
           options,
         });
 
-        let appRestarted = false;
-        let appRestartReason: string | undefined;
-        if (options.restartApp === true && running.some((p) => p.kind === 'codex-app')) {
-          options.onPhase?.('restarting-app');
-          try {
-            const restartRes = await restartDesktop(running);
-            appRestarted = restartRes.restarted;
-            if (!appRestarted) {
-              appRestartReason = sanitizeDiagnosticText(restartRes.reason ?? '', 'Restart Codex manually.');
-            }
-          } catch (err: unknown) {
-            appRestartReason = sanitizeDiagnosticText(
-              err instanceof Error ? err.message : String(err),
-              'Restart Codex manually.',
-            );
-          }
-        } else if (options.restartApp === true) {
-          appRestartReason = 'No running desktop app detected. Open Codex manually.';
-        }
+        const daemonOutcome = await runOptionalRestart('daemon', running, options);
+        const appOutcome = await runOptionalRestart('app', running, options);
 
         return {
           target: switchedTarget,
@@ -359,9 +374,12 @@ export function createAccountSwitcherService(deps: SwitcherServiceDeps): Account
           writtenLocation,
           autoSavedPrevious,
           autoSavedUnsavedAccount,
-          runningProcesses: running,
-          appRestarted,
-          ...(appRestartReason !== undefined ? { appRestartReason } : {}),
+          runningProcesses: running ?? [],
+          ...(running === null ? { processProbeFailed: true } : {}),
+          appRestarted: appOutcome.restarted,
+          ...(appOutcome.reason !== undefined ? { appRestartReason: appOutcome.reason } : {}),
+          daemonRestarted: daemonOutcome.restarted,
+          ...(daemonOutcome.reason !== undefined ? { daemonRestartReason: daemonOutcome.reason } : {}),
         };
       });
     },
@@ -409,7 +427,7 @@ export function createAccountSwitcherService(deps: SwitcherServiceDeps): Account
         if (status.unsaved && status.credential !== null && options.autoSaveUnsaved !== true) {
           await checkUnsavedActiveGuard(status.credential, options);
         }
-        await detectAndCheckProcessGuard(detectProcesses, options);
+        await detectAndCheckProcessGuard(detectProcesses, options, false);
 
         const nowIso = (options.now ?? (() => new Date()))().toISOString();
         let autoSavedAccount: AccountRecord | null = null;

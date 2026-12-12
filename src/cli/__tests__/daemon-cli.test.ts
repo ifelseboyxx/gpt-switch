@@ -1,0 +1,337 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { describe, it, type TestContext } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+
+import { createCodexActiveStore } from '../../codex/active-store.ts';
+import { createMemoryKeyring } from '../../keyring/memory.ts';
+import { createAccountSwitcherService } from '../../service/switcher.ts';
+import type { AccountRecord, ListAccountsResult, RunningProcessInfo } from '../../types.ts';
+import { parseCliArgs } from '../args.ts';
+import { runCli } from '../main.ts';
+import { renderTuiFrame, type TuiViewState } from '../tui-view.ts';
+import { runInteractiveTui } from '../tui.ts';
+import { stripAnsi, visibleLength } from '../ui-tokens.ts';
+import { makeFakeTtyStreams, makeTestChatGptSecret } from './tty.ts';
+
+function setupCli(t: TestContext) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gpt-switch-daemon-cli-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const codexHome = path.join(root, 'codex');
+  const switchHome = path.join(root, 'switch');
+  fs.mkdirSync(codexHome, { recursive: true });
+  const keyring = createMemoryKeyring();
+  const activeStore = createCodexActiveStore({ codexHome, mode: 'file', keyring, platform: 'darwin' });
+  let processes: readonly RunningProcessInfo[] | Error = [];
+  let appRestarts = 0;
+  let daemonRestarts = 0;
+  let daemonResult: { restarted: boolean; reason?: string } = { restarted: true, reason: 'Restarted Codex daemon.' };
+
+  const service = createAccountSwitcherService({
+    keyring,
+    activeStore,
+    codexHome,
+    switchHome,
+    platform: 'darwin',
+    detectProcesses: () => (processes instanceof Error ? Promise.reject(processes) : Promise.resolve(processes)),
+    restartDesktopApp: () => {
+      appRestarts += 1;
+      return Promise.resolve({ restarted: true, reason: 'restarted' });
+    },
+    restartDaemon: () => {
+      daemonRestarts += 1;
+      return Promise.resolve(daemonResult);
+    },
+  });
+
+  const run = async (argv: readonly string[]) => {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const out: string[] = [];
+    const err: string[] = [];
+    stdout.on('data', (c: Buffer) => out.push(c.toString('utf8')));
+    stderr.on('data', (c: Buffer) => err.push(c.toString('utf8')));
+    const code = await runCli(argv, {
+      stdout,
+      stderr,
+      isTTY: false,
+      env: { CODEX_HOME: codexHome, GPT_SWITCH_HOME: switchHome },
+      keyring,
+      activeStore,
+      service,
+    });
+    return { code, stdout: out.join(''), stderr: err.join('') };
+  };
+
+  return {
+    activeStore,
+    service,
+    run,
+    setProcesses: (next: readonly RunningProcessInfo[] | Error) => {
+      processes = next;
+    },
+    setDaemonResult: (next: { restarted: boolean; reason?: string }) => {
+      daemonResult = next;
+    },
+    counts: () => ({ appRestarts, daemonRestarts }),
+  };
+}
+
+void describe('Codex daemon CLI flags, output, and TUI restart flow', () => {
+  void it('parses --restart-daemon for use and rejects it on other commands', () => {
+    assert.equal(parseCliArgs([]).restartDaemon, false);
+    const parsed = parseCliArgs(['use', 'work', '--force', '--restart-daemon']);
+    assert.equal(parsed.command, 'use');
+    assert.equal(parsed.restartDaemon, true);
+    assert.equal(parseCliArgs(['-', '--restart-daemon']).restartDaemon, true);
+    assert.throws(() => parseCliArgs(['logout', '--restart-daemon']), /--restart-daemon requires use/);
+    assert.throws(() => parseCliArgs(['list', '--restart-daemon']), /--restart-daemon requires use/);
+  });
+
+  void it('surfaces daemon restart hints in CLI help, errors, warnings, and --restart-daemon output', async (t) => {
+    const h = setupCli(t);
+    await h.activeStore.write(makeTestChatGptSecret('personal@example.com', { accountId: 'ws-p' }));
+    await h.service.saveCurrentAccount({ alias: 'personal' });
+    await h.activeStore.write(makeTestChatGptSecret('day25@example.com', { accountId: 'ws-d' }));
+    await h.service.saveCurrentAccount({ alias: 'day25' });
+
+    assert.match((await h.run(['--help'])).stdout, /--restart-daemon/);
+    assert.match((await h.run(['--help', '--lang', 'zh'])).stdout, /--restart-daemon/);
+
+    h.setProcesses([
+      { pid: 14740, kind: 'codex-daemon', command: '/Users/dev/.codex/packages/app-server-daemon/bin/codex' },
+      { pid: 16664, kind: 'codex-cli', command: 'codex' },
+    ]);
+
+    const blockedZh = await h.run(['use', 'personal', '--lang', 'zh']);
+    assert.equal(blockedZh.code, 1);
+    assert.match(blockedZh.stderr, /codex-daemon/);
+    assert.match(blockedZh.stderr, /--restart-daemon/);
+
+    const blockedLogoutEn = await h.run(['logout']);
+    assert.equal(blockedLogoutEn.code, 1);
+    assert.match(blockedLogoutEn.stderr, /codex-daemon/);
+    assert.doesNotMatch(blockedLogoutEn.stderr, /--restart-daemon/);
+
+    const blockedLogoutZh = await h.run(['logout', '--lang', 'zh']);
+    assert.equal(blockedLogoutZh.code, 1);
+    assert.match(blockedLogoutZh.stderr, /codex-daemon/);
+    assert.doesNotMatch(blockedLogoutZh.stderr, /--restart-daemon/);
+
+    const forceOnly = await h.run(['use', 'personal', '--force']);
+    assert.equal(forceOnly.code, 0);
+    assert.match(forceOnly.stdout, /Codex daemon & Codex CLI/);
+    assert.match(forceOnly.stdout, /codex app-server daemon restart/);
+
+    const withRestart = await h.run(['use', 'day25', '--force', '--restart-daemon']);
+    assert.equal(withRestart.code, 0);
+    assert.match(withRestart.stdout, /Restarted Codex daemon\./);
+    assert.match(withRestart.stdout, /Restart Codex CLI/);
+    assert.doesNotMatch(withRestart.stdout, /Restart Codex daemon/);
+
+    const jsonSwitch = await h.run(['use', 'personal', '--force', '--restart-daemon', '--json']);
+    assert.equal(jsonSwitch.code, 0);
+    const parsed = JSON.parse(jsonSwitch.stdout) as { daemonRestarted: boolean };
+    assert.equal(parsed.daemonRestarted, true);
+
+    h.setDaemonResult({ restarted: false, reason: 'Failed to restart Codex daemon (ENOENT).' });
+    const failedZh = await h.run(['use', 'day25', '--force', '--restart-daemon', '--lang', 'zh']);
+    assert.equal(failedZh.code, 0);
+    assert.equal(failedZh.stdout.match(/codex app-server daemon restart/g)?.length, 1);
+  });
+
+  void it('renders daemon and App+daemon confirmation drawers within 44 columns in en and zh', () => {
+    const work: AccountRecord = {
+      id: 'chatgpt:a@example.com/ws-a',
+      alias: 'work',
+      authKind: 'chatgpt',
+      authMode: 'chatgpt',
+      email: 'a@example.com',
+      planType: 'plus',
+      accountId: 'ws-a',
+      apiKeyHint: null,
+      tokenFingerprint: 'a'.repeat(64),
+      payloadFingerprint: 'b'.repeat(64),
+      savedAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-08T00:00:00Z',
+      lastSwitchedAt: null,
+    };
+    const list: ListAccountsResult = {
+      accounts: [work],
+      previousAccountId: null,
+      status: {
+        signedIn: false,
+        storeMode: 'file',
+        activeLocation: 'none',
+        credential: null,
+        matchedAccount: null,
+        unsaved: false,
+        tokenDrifted: false,
+      },
+    };
+    const base: Omit<TuiViewState, 'mode'> = {
+      list,
+      runningProcesses: [],
+      cursor: 0,
+      toast: null,
+      spinnerFrame: 0,
+      reducedMotion: true,
+      settledAccountId: null,
+      undoAlias: null,
+      suggestedSaveAlias: null,
+    };
+
+    const cases: ReadonlyArray<{
+      readonly processes: readonly RunningProcessInfo[];
+      readonly enPattern: RegExp;
+      readonly zhPattern: RegExp;
+    }> = [
+      {
+        processes: [
+          { pid: 14740, kind: 'codex-daemon', command: 'codex' },
+          { pid: 101, kind: 'codex-cli', command: 'codex' },
+        ],
+        enPattern: /\[Enter\] Switch & restart daemon/,
+        zhPattern: /\[Enter\] 切换并重启 daemon/,
+      },
+      {
+        processes: [
+          { pid: 100, kind: 'codex-app', command: 'Codex' },
+          { pid: 14740, kind: 'codex-daemon', command: 'codex' },
+        ],
+        enPattern: /\[Enter\] Switch & restart App\/daemon/,
+        zhPattern: /\[Enter\] 切换并重启 App 与 daemon/,
+      },
+    ];
+
+    for (const item of cases) {
+      for (const locale of ['en', 'zh'] as const) {
+        const lines = renderTuiFrame(
+          {
+            ...base,
+            mode: {
+              kind: 'confirm-switch-running',
+              target: work,
+              processes: item.processes,
+              autoSaveUnsaved: false,
+              expectedActiveFingerprint: null,
+            },
+          },
+          { columns: 44, rows: 24, color: true, locale },
+        );
+        const text = stripAnsi(lines.join('\n'));
+        assert.match(text, locale === 'en' ? item.enPattern : item.zhPattern);
+        assert.match(text, locale === 'en' ? /\[s\] Switch only/ : /\[s\] 仅切换/);
+        for (const line of lines) {
+          assert.ok(visibleLength(line) <= 44, `line exceeded 44 cols: ${stripAnsi(line)}`);
+        }
+      }
+    }
+  });
+
+  const daemon = { pid: 14740, kind: 'codex-daemon', command: 'codex' } as const;
+  const cli = { pid: 101, kind: 'codex-cli', command: 'codex' } as const;
+  const app = { pid: 100, kind: 'codex-app', command: 'Codex' } as const;
+
+  async function openPicker(t: TestContext, processes: readonly RunningProcessInfo[] | Error) {
+    const h = setupCli(t);
+    for (const alias of ['first', 'second']) {
+      await h.activeStore.write(makeTestChatGptSecret(alias + '@example.com'));
+      await h.service.saveCurrentAccount({ alias });
+    }
+    h.setProcesses(processes);
+    const { input, output, stdin, stdout } = makeFakeTtyStreams();
+    let frame = '';
+    output.on('data', (c: Buffer) => {
+      frame = c.toString('utf8');
+    });
+    const session = runInteractiveTui(h.service, { stdin, stdout, color: false, locale: 'en' });
+    t.after(async () => {
+      input.write('\u0003');
+      assert.equal(await session, 0);
+    });
+    await setImmediate();
+    return {
+      ...h,
+      async press(key: string) {
+        input.write(key);
+        await setImmediate();
+        return frame;
+      },
+    };
+  }
+
+  void it('automatically restarts a lone daemon on Enter and undo, but not on refresh', async (t) => {
+    const h = await openPicker(t, [daemon]);
+    assert.match(await h.press('1'), /\[Enter\] Switch & restart daemon/);
+    const switched = await h.press('\r');
+    assert.match(switched, /✓ Switched second -> first .* restarted daemon/);
+    assert.doesNotMatch(switched, /Restart Codex daemon after switching/);
+    assert.doesNotMatch(await h.press('\r'), /Restart Codex daemon after switching/);
+    assert.deepEqual(h.counts(), { appRestarts: 0, daemonRestarts: 1 });
+    assert.match(await h.press('u'), /✓ Switched first -> second .* restarted daemon/);
+    assert.deepEqual(h.counts(), { appRestarts: 0, daemonRestarts: 2 });
+  });
+
+  void it('confirms foreground sessions and Enter restarts App and daemon, leaving CLI for manual restart', async (t) => {
+    const h = await openPicker(t, [daemon, app, cli]);
+    await h.press('1');
+    assert.match(await h.press('\r'), /\[Enter\] Switch & restart App\/daemon/);
+    await h.press('\u001b');
+    assert.equal((await h.service.getCurrentStatus()).matchedAccount?.alias, 'second');
+    assert.deepEqual(h.counts(), { appRestarts: 0, daemonRestarts: 0 });
+    await h.press('\r');
+    const result = await h.press('\r');
+    assert.match(result, /! Switched second -> first .* restarted App .* restarted daemon .* Restart Codex CLI/);
+    assert.doesNotMatch(result, /Restart Codex (daemon|App)|Restart Codex\.app/);
+    assert.deepEqual(h.counts(), { appRestarts: 1, daemonRestarts: 1 });
+  });
+
+  void it('warns in the picker and on exit when s skips a restart', async (t) => {
+    const h = await openPicker(t, [daemon, cli]);
+    await h.press('1');
+    assert.match(await h.press('\r'), /\[s\] Switch only/);
+    const result = await h.press('s');
+    assert.match(result, /! Switched second -> first .* Restart Codex daemon & Codex CLI/);
+    assert.match(result, /codex app-server daemon restart/);
+    assert.deepEqual(h.counts(), { appRestarts: 0, daemonRestarts: 0 });
+    assert.match(await h.press('q'), /^! Switched second -> first .*codex app-server daemon restart/);
+  });
+
+  void it('stops before writing when a foreground process appears or the recheck fails', async (t) => {
+    const h = await openPicker(t, [daemon]);
+    await h.press('1');
+    for (const recheck of [[daemon, cli], new Error('probe failed')]) {
+      h.setProcesses([daemon]);
+      const switching = h.press('\r');
+      h.setProcesses(recheck);
+      assert.match(await switching, /cancelled/);
+      assert.equal((await h.service.getCurrentStatus()).matchedAccount?.alias, 'second');
+    }
+    assert.deepEqual(h.counts(), { appRestarts: 0, daemonRestarts: 0 });
+  });
+
+  void it('requires confirmation and warns when the process probe fails', async (t) => {
+    const h = await openPicker(t, new Error('probe failed'));
+    await h.press('1');
+    assert.match(await h.press('\r'), /process status unknown/);
+    assert.equal((await h.service.getCurrentStatus()).matchedAccount?.alias, 'second');
+    assert.match(await h.press('\r'), /! Switched second -> first .* Could not check processes/);
+    assert.deepEqual(h.counts(), { appRestarts: 0, daemonRestarts: 0 });
+  });
+
+  void it('keeps the switch but warns with a recovery command when restart fails', async (t) => {
+    const h = await openPicker(t, [daemon]);
+    h.setDaemonResult({ restarted: false, reason: 'daemon timeout' });
+    await h.press('1');
+    const result = await h.press('\r');
+    assert.match(result, /! Switched second -> first/);
+    assert.equal(result.match(/codex app-server daemon restart/g)?.length, 1);
+    assert.match(result, /timeout/);
+    assert.equal((await h.service.getCurrentStatus()).matchedAccount?.alias, 'first');
+    assert.match(await h.press('q'), /^! Switched second -> first/);
+  });
+});

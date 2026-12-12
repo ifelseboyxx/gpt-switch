@@ -1,6 +1,7 @@
 import { APP_NAME } from '../core/constants.ts';
 import { stripTerminalControlChars } from '../core/guards.ts';
-import { formatProcessSummary } from './i18n.ts';
+import { DAEMON_RESTART_COMMAND, formatProcessSummary } from './i18n.ts';
+import { hasOnlyDaemon } from './tui-actions.ts';
 import { quotaHint } from './tui-quota.ts';
 import type { TuiRenderContext, TuiToast } from './tui-view.ts';
 import {
@@ -30,7 +31,9 @@ function renderToast(toast: TuiToast, color: boolean, width: number): string[] {
   const glyph = { ok: GLYPH.ok, warn: GLYPH.warn, err: GLYPH.fail, info: GLYPH.dot }[toast.tone];
   const badge = toast.settled ? muted(GLYPH.dot, color) : paint(glyph, color);
   // Keep the command and subcommand on one line so the recovery step can be copied.
-  const text = stripTerminalControlChars(toast.text).replaceAll(`${APP_NAME} `, `${APP_NAME}\u00a0`);
+  const text = stripTerminalControlChars(toast.text)
+    .replaceAll(DAEMON_RESTART_COMMAND, DAEMON_RESTART_COMMAND.replaceAll(' ', '\u00a0'))
+    .replaceAll(`${APP_NAME} `, `${APP_NAME}\u00a0`);
   return wrapText(text, width - 2).map((part, i) => {
     const line = part.replaceAll('\u00a0', ' ');
     const body = toast.settled ? muted(line, color) : toast.tone === 'err' ? danger(line, color) : line;
@@ -135,7 +138,7 @@ function idleHints({ state, cols, t, locale }: TuiRenderContext): string[] {
 
   const focused = list.accounts[state.cursor];
   const isFocusedActive = focused !== undefined && focused.id === list.status.matchedAccount?.id;
-  if (!isFocusedActive) hints.push(t.footerSwitch);
+  if (!isFocusedActive) hints.push(hasOnlyDaemon(state.runningProcesses) ? t.footerRunningDaemon : t.footerSwitch);
   else if (list.status.tokenDrifted) hints.push(t.footerSync);
   else hints.push(t.footerCheck);
   hints.push(...quota);
@@ -164,8 +167,14 @@ function footerHints(ctx: TuiRenderContext): string[] {
       return [t.footerRemoveConfirm, t.footerRemoveKeep];
     case 'confirm-switch-unsaved':
       return [t.footerUnsaved(mode.suggestedAlias)];
-    case 'confirm-switch-running':
-      return [mode.processes.some((p) => p.kind === 'codex-app') ? t.footerRunningApp : t.footerRunningCli];
+    case 'confirm-switch-running': {
+      const hasApp = mode.processes.some((p) => p.kind === 'codex-app');
+      const hasDaemon = mode.processes.some((p) => p.kind === 'codex-daemon');
+      if (hasApp && hasDaemon) return [t.footerRunningAppAndDaemon, t.footerSwitchOnly];
+      if (hasApp) return [t.footerRunningApp, t.footerSwitchOnly];
+      if (hasDaemon) return [t.footerRunningDaemon, t.footerSwitchOnly];
+      return [t.footerRunningCli];
+    }
     case 'confirm-add-running':
       return [t.footerAddRunning];
     case 'guided-add':
