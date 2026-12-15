@@ -93,11 +93,13 @@ void describe('parseCliArgs', () => {
     }
   });
 
-  void it('keeps quota checks exclusive to explicit TUI actions', () => {
-    assert.throws(() => parseCliArgs(['quota']), /Unknown command/);
-    assert.throws(() => parseCliArgs(['usage']), /Unknown command/);
-    assert.throws(() => parseCliArgs(['current', '--quota']), /Unknown flag/);
-    assert.throws(() => parseCliArgs(['use', 'work', '--quota']), /Unknown flag/);
+  void it('accepts explicit quota requests only where they apply', () => {
+    assert.equal(parseCliArgs(['quota']).command, 'quota');
+    assert.equal(parseCliArgs(['usage', '--json']).command, 'quota');
+    assert.equal(parseCliArgs(['current', '--quota']).quota, true);
+    assert.equal(parseCliArgs(['use', 'work', '--quota']).quota, true);
+    assert.equal(parseCliArgs(['list']).quota, false);
+    assert.throws(() => parseCliArgs(['list', '--quota']), /--quota requires current or use/);
   });
 
   void it('rejects missing values, unsupported languages, and unknown flags/commands', () => {

@@ -10,9 +10,11 @@ import { createCodexActiveStore } from '../../codex/active-store.ts';
 import { VAULT_KEYRING_SERVICE } from '../../core/constants.ts';
 import { createMemoryKeyring } from '../../keyring/memory.ts';
 import { createAccountSwitcherService } from '../../service/switcher.ts';
-import type { AccountSwitcherService, CliLocale, RunningProcessInfo } from '../../types.ts';
-import { runInteractiveTui, type TuiIo } from '../tui.ts';
+import type { AccountSwitcherService, CliLocale, RunningProcessInfo, SwitcherServiceDeps } from '../../types.ts';
+import { runInteractiveTui } from '../tui.ts';
 import { makeFakeTtyStreams, makeTestChatGptSecret } from './tty.ts';
+
+type ReadQuota = NonNullable<SwitcherServiceDeps['readQuota']>;
 
 interface Session {
   readonly service: AccountSwitcherService;
@@ -21,7 +23,7 @@ interface Session {
   readonly signIn: (name: string, planType?: string) => Promise<void>;
   readonly resize: (columns: number, rows: number) => string;
   readonly deleteBackup: (id: string) => Promise<boolean>;
-  readonly start: (locale?: CliLocale, readQuota?: TuiIo['readQuota']) => Promise<string>;
+  readonly start: (locale?: CliLocale, readQuota?: ReadQuota) => Promise<string>;
   readonly press: (key: string) => Promise<string>;
   readonly nextFrame: () => Promise<string>;
   readonly openDesktop: () => void;
@@ -38,6 +40,7 @@ async function withSession(check: (session: Session) => Promise<void>): Promise<
   const keyring = createMemoryKeyring();
   const activeStore = createCodexActiveStore({ codexHome, mode: 'file', keyring, platform: 'darwin' });
   let runningProcesses: readonly RunningProcessInfo[] = [];
+  let quotaImpl: ReadQuota = () => Promise.reject(new Error('quota not stubbed'));
 
   const service = createAccountSwitcherService({
     keyring,
@@ -47,6 +50,7 @@ async function withSession(check: (session: Session) => Promise<void>): Promise<
     platform: 'darwin',
     detectProcesses: () => Promise.resolve(runningProcesses),
     restartDesktopApp: () => Promise.resolve({ restarted: false, reason: 'Reopen Codex manually.' }),
+    readQuota: (...args) => quotaImpl(...args),
   });
   const { input, output, stdin, stdout } = makeFakeTtyStreams();
   let running: Promise<number> | undefined;
@@ -79,7 +83,8 @@ async function withSession(check: (session: Session) => Promise<void>): Promise<
       },
       deleteBackup: (id) => keyring.delete(VAULT_KEYRING_SERVICE, id),
       async start(locale = 'en', readQuota) {
-        running = runInteractiveTui(service, { stdin, stdout, color: false, locale, readQuota });
+        if (readQuota !== undefined) quotaImpl = readQuota;
+        running = runInteractiveTui(service, { stdin, stdout, color: false, locale });
         await setImmediate();
         return frame;
       },
@@ -302,7 +307,7 @@ void describe('Account context and reversible actions', () => {
     }));
 
   void it('preserves the selected account through failure and cancels an in-flight retry on switch back', () =>
-    withSession(async ({ signIn, service, start, press }) => {
+    withSession(async ({ signIn, service, start, press, nextFrame }) => {
       await signIn('work');
       await service.saveCurrentAccount({ alias: 'work' });
       await signIn('home');
@@ -315,18 +320,19 @@ void describe('Account context and reversible actions', () => {
         return [{ minutes: 300, remainingPercent: 99, resetsAtMs: null }];
       });
       assert.match(initial, /Switch back to work/);
-      const failed = await press('v');
-      assert.match(failed, /Retry/);
+      let failed = await press('g');
+      while (!/Quota unavailable/.test(failed)) failed = await nextFrame();
+      assert.match(failed, /Quota unavailable/);
       assert.doesNotMatch(failed, /private error text/);
-      assert.match(await press('v'), /Checking/);
+      assert.match(await press('g'), /Checking quota/);
       const switched = await press('u');
       assert.ok(calls[1]?.aborted);
       assert.match(switched, /● work/);
-      assert.doesNotMatch(switched, /99%|Retry/);
+      assert.doesNotMatch(switched, /99%/);
     }));
 
-  void it('makes quota opt-in, cancellable and bound to the active login, independent of the cursor', () =>
-    withSession(async ({ signIn, service, start, press }) => {
+  void it('refreshes quota on g, cancels on Esc and keeps the result on the queried account', () =>
+    withSession(async ({ signIn, service, start, press, nextFrame }) => {
       await signIn('first');
       await service.saveCurrentAccount({ alias: 'first' });
       await signIn('second');
@@ -343,24 +349,21 @@ void describe('Account context and reversible actions', () => {
           });
         return [window];
       });
-      assert.match(initial, /Codex 联网/);
+      assert.match(initial, /\[g\] 额度/);
       await press('1');
       assert.equal(queries.length, 0);
-      assert.match(await press('v'), /查询中|正在查询/);
-      await press('v');
+      assert.match(await press('g'), /正在由 Codex 查询额度/);
+      assert.match(await press('\u001b'), /\[g\] 额度/);
       assert.ok(queries[0]?.aborted);
       finish();
-      await setImmediate();
-      const shown = await press('v');
-      assert.match(shown, /5 小时.*62%/);
-      assert.doesNotMatch(shown, /周额度/);
-      assert.doesNotMatch(await press('\u001b'), /62%/);
-      await press('v');
+      let shown = await press('g');
+      while (!/额度\s+5h 62%/.test(shown)) shown = await nextFrame();
+      assert.match(shown, /second[^\n]*62%/);
+
       await signIn('first');
-      finish();
-      await setImmediate();
-      const frame = await press('2');
-      assert.doesNotMatch(frame, /62%/);
-      assert.match(frame, /● first/);
+      let frame = await press('\r');
+      while (!/● first/.test(frame)) frame = await nextFrame();
+      assert.doesNotMatch(frame, /额度\s+5h 62%/);
+      assert.match(frame, /second[^\n]*62%/);
     }));
 });

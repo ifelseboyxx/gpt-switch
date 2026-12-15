@@ -29,6 +29,9 @@ export interface CliMessages {
   readonly saveResult: (created: boolean, identity: string) => string;
   readonly switchAlreadyUsing: (targetLabel: string, synced: boolean) => string;
   readonly switchDone: (fromLabel: string, targetLabel: string, location: CodexActiveLocation) => string;
+  readonly labelQuota: string;
+  readonly spinnerFetchingQuota: string;
+  readonly switchQuotaRefreshFailed: (detail: string) => string;
   readonly switchAutoSavedUnsaved: (alias: string) => string;
   readonly switchAutoSyncedPrev: (alias: string) => string;
   readonly switchRestartedApp: string;
@@ -78,7 +81,8 @@ const EN_USAGE_ROWS: readonly (readonly [string, string])[] = [
   [`${APP_NAME} save [alias]`, 'Snapshot active Codex session into OS keyring vault'],
   [`${APP_NAME} add [alias]`, 'Guided official login via codex login (auto-detects)'],
   [`${APP_NAME} list [--json]`, 'List saved accounts, plan badges, and store status'],
-  [`${APP_NAME} current [--json]`, 'Show active Codex session, store mode, and vault status'],
+  [`${APP_NAME} current [--quota]`, 'Show active Codex session, store mode, vault and quota status'],
+  [`${APP_NAME} quota [--json]`, 'Refresh active account quota online via Codex'],
   [`${APP_NAME} rename <target> <alias>`, 'Rename a saved account alias'],
   [`${APP_NAME} remove <target>`, 'Remove an account from OS keyring vault (keeps login)'],
   [`${APP_NAME} logout [flags]`, 'Clear active Codex session from active store'],
@@ -92,6 +96,7 @@ const EN_FLAG_ROWS: readonly (readonly [string, string])[] = [
   ['    --discard-unsaved', 'Allow switching/logging out without saving an unsaved session'],
   ['    --restart-app', 'Gracefully restart Codex desktop app after switching'],
   ['    --restart-daemon', 'Restart Codex managed app-server daemon after switching'],
+  ['    --quota', 'Refresh live active-account quota online via Codex (current/use)'],
   ['    --json', 'Emit machine-readable JSON (never includes secrets)'],
   ['    --no-color', 'Disable ANSI colors and animations'],
   ['-h, --help', 'Show this help message'],
@@ -105,7 +110,8 @@ const ZH_USAGE_ROWS: readonly (readonly [string, string])[] = [
   [`${APP_NAME} save [别名]`, '将当前活跃 Codex 会话快照存入系统钥匙串 Vault'],
   [`${APP_NAME} add [别名]`, '引导式官方登录（自动保护旧号并自动侦测 codex login）'],
   [`${APP_NAME} list [--json]`, '列出已保存账号、套餐标签与存储模式状态'],
-  [`${APP_NAME} current [--json]`, '查看当前活跃 Codex 会话、存储模式与 Vault 状态'],
+  [`${APP_NAME} current [--quota]`, '查看当前活跃 Codex 会话、存储模式、Vault 与额度状态'],
+  [`${APP_NAME} quota [--json]`, '由 Codex 联网刷新当前账号额度'],
   [`${APP_NAME} rename <目标> <新别名>`, '重命名已保存账号别名'],
   [`${APP_NAME} remove <目标>`, '从系统钥匙串 Vault 删除账号（保留当前登录态）'],
   [`${APP_NAME} logout [参数]`, '清空当前 Codex 活跃存储中的登录会话'],
@@ -119,6 +125,7 @@ const ZH_FLAG_ROWS: readonly (readonly [string, string])[] = [
   ['    --discard-unsaved', '允许在当前会话未保存时直接切换或登出'],
   ['    --restart-app', '切换后优雅重启 Codex 桌面端'],
   ['    --restart-daemon', '切换后重启 Codex 后台 app-server daemon'],
+  ['    --quota', '在 current/use 时由 Codex 联网刷新实时额度'],
   ['    --json', '输出结构化 JSON（永不含原始 Token 或 API Key）'],
   ['    --no-color', '关闭 ANSI 颜色与动效'],
   ['-h, --help', '显示帮助信息'],
@@ -128,7 +135,7 @@ const ZH_FLAG_ROWS: readonly (readonly [string, string])[] = [
 const EN_CLI: CliMessages = {
   helpText: [
     `${GLYPH.brand} ${APP_NAME} v${APP_VERSION} - Offline account switching for OpenAI Codex CLI`,
-    'Press [v] in the picker to check quota online via Codex. No automatic checks.',
+    'Press [g] in the picker to refresh quota online via Codex. No automatic checks.',
     '',
     'Usage:',
     ...formatHelpRows(EN_USAGE_ROWS, 33),
@@ -157,6 +164,9 @@ const EN_CLI: CliMessages = {
   saveResult: (created, identity) => `${created ? 'Saved' : 'Updated'} ${identity} in OS keyring vault.`,
   switchAlreadyUsing: (targetLabel, synced) =>
     `Already using ${targetLabel}${synced ? ' (synced refreshed credential to vault)' : ''}.`,
+  labelQuota: 'Quota',
+  spinnerFetchingQuota: 'Checking active account quota via Codex...',
+  switchQuotaRefreshFailed: (detail) => `Switch succeeded, but quota refresh failed: ${detail}`,
   switchDone: (fromLabel, targetLabel, location) =>
     `Switched ${fromLabel} ${GLYPH.arrow} ${targetLabel} (${formatActiveLocationLabel(location, 'en')})`,
   switchAutoSavedUnsaved: (alias) => `  Auto-saved previous unsaved session as "${alias}" in OS keyring vault.`,
@@ -205,7 +215,7 @@ const EN_CLI: CliMessages = {
 const ZH_CLI: CliMessages = {
   helpText: [
     `${GLYPH.brand} ${APP_NAME} v${APP_VERSION} - 离线切换 OpenAI Codex CLI 账号`,
-    '在交互界面按 [v] 由 Codex 联网查询当前账号额度。不会自动查询。',
+    '在交互界面按 [g] 由 Codex 联网刷新当前账号额度。不会自动查询。',
     '',
     '用法:',
     ...formatHelpRows(ZH_USAGE_ROWS, 33),
@@ -234,6 +244,9 @@ const ZH_CLI: CliMessages = {
   saveResult: (created, identity) => `${created ? '已保存' : '已更新'} ${identity} 至系统钥匙串 Vault。`,
   switchAlreadyUsing: (targetLabel, synced) =>
     `当前已在使用 ${targetLabel}${synced ? '（已同步刷新后的凭据至 Vault）' : ''}。`,
+  labelQuota: '额度',
+  spinnerFetchingQuota: '正在由 Codex 查询当前账号额度...',
+  switchQuotaRefreshFailed: (detail) => `切换成功，但额度刷新失败：${detail}`,
   switchDone: (fromLabel, targetLabel, location) =>
     `已切换 ${fromLabel} ${GLYPH.arrow} ${targetLabel}（写入 ${formatActiveLocationLabel(location, 'zh')}）`,
   switchAutoSavedUnsaved: (alias) => `  切换前已自动将未保存会话归档为 "${alias}"。`,

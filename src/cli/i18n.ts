@@ -74,10 +74,10 @@ export function formatPendingRestart(result: SwitchAccountResult, locale: CliLoc
 export function formatActiveLocationLabel(location: CodexActiveLocation, locale: CliLocale = 'en'): string {
   if (locale === 'zh') {
     if (location === 'keyring') return '钥匙串';
-    if (location === 'file') return 'auth.json';
+    if (location === 'file') return 'auth.json（明文）';
     return '无';
   }
-  return location === 'file' ? 'auth.json' : location;
+  return location === 'file' ? 'auth.json (plaintext)' : location;
 }
 
 export function formatSwitchPhaseText(phase: SwitchProgressPhase, detail?: string, locale: CliLocale = 'en'): string {
@@ -95,6 +95,12 @@ export interface TuiMessages {
   readonly footerEmptyAdd: string;
   readonly footerCheck: string;
   readonly labelActive: string;
+  readonly labelQuota: string;
+  readonly quotaRefreshing: string;
+  readonly footerQuota: string;
+  readonly footerCancelQuota: string;
+  readonly toastQuotaAccountChanged: string;
+  readonly toastQuotaUnavailable: string;
   readonly labelStore: string;
   readonly storeStrip: (mode: CodexStoreMode, location: CodexActiveLocation) => string;
   readonly unknownAccount: string;
@@ -206,6 +212,12 @@ const EN_TUI: TuiMessages = {
   footerCheck: '[Enter] Refresh',
   vaultSummary: (count) => `${count} saved account${count === 1 ? '' : 's'}`,
   labelActive: 'Active  ',
+  labelQuota: 'Quota   ',
+  quotaRefreshing: 'Checking quota via Codex...',
+  footerQuota: '[g] Quota',
+  footerCancelQuota: '[Esc] Cancel quota',
+  toastQuotaAccountChanged: 'Active account changed. Refresh quota again.',
+  toastQuotaUnavailable: 'Quota unavailable. Try /status in a new Codex session.',
   labelStore: 'Store   ',
   storeStrip: (mode, location) => `Codex ${mode} ${GLYPH.dot} active: ${formatActiveLocationLabel(location, 'en')}`,
   unknownAccount: '(unknown account)',
@@ -325,6 +337,12 @@ const ZH_TUI: TuiMessages = {
   footerCheck: '[Enter] 刷新',
   vaultSummary: (count) => `已保存 ${count} 个账号`,
   labelActive: '当前  ',
+  labelQuota: '额度  ',
+  quotaRefreshing: '正在由 Codex 查询额度...',
+  footerQuota: '[g] 额度',
+  footerCancelQuota: '[Esc] 取消查询',
+  toastQuotaAccountChanged: '当前账号已变更，请重新刷新额度。',
+  toastQuotaUnavailable: '无法核实额度，请在新开的 Codex 中输入 /status。',
   labelStore: '存储  ',
   storeStrip: (mode, location) => `Codex ${mode} ${GLYPH.dot} 活跃槽: ${formatActiveLocationLabel(location, 'zh')}`,
   unknownAccount: '(未知账号)',

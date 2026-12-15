@@ -2,7 +2,6 @@ import { APP_NAME } from '../core/constants.ts';
 import { stripTerminalControlChars } from '../core/guards.ts';
 import { DAEMON_RESTART_COMMAND, formatProcessSummary } from './i18n.ts';
 import { hasOnlyDaemon } from './tui-actions.ts';
-import { quotaHint } from './tui-quota.ts';
 import type { TuiRenderContext, TuiToast } from './tui-view.ts';
 import {
   GLYPH,
@@ -123,15 +122,14 @@ export function renderDrawer(ctx: TuiRenderContext): string[] {
   });
 }
 
-function idleHints({ state, cols, t, locale }: TuiRenderContext): string[] {
+function idleHints({ state, cols, t }: TuiRenderContext): string[] {
   const { list } = state;
   const hints: string[] = [];
   if (list.accounts.length > 1) hints.push(cols < 78 ? t.footerMoveCompact : t.footerMove);
   if (state.details) return [...hints, t.footerHide, t.footerQuit];
-  const quota = state.quota === undefined ? [] : [quotaHint(state.quota, locale)];
-  const querying = state.quota !== undefined && state.quota.kind !== 'idle';
+  const quota =
+    state.canRefreshQuota === true ? [state.quotaRefreshing === true ? t.footerCancelQuota : t.footerQuota] : [];
   if (list.accounts.length === 0) {
-    if (querying) return [...quota, t.footerQuit];
     const actions = list.status.signedIn ? [t.footerEmptySave, t.footerAdd] : [t.footerEmptyAdd];
     return [...actions, ...quota, t.footerRefresh, t.footerDetails, t.footerQuit];
   }
@@ -142,7 +140,6 @@ function idleHints({ state, cols, t, locale }: TuiRenderContext): string[] {
   else if (list.status.tokenDrifted) hints.push(t.footerSync);
   else hints.push(t.footerCheck);
   hints.push(...quota);
-  if (querying) return [...hints, t.footerQuit];
   if (list.status.signedIn && list.status.unsaved) hints.push(t.footerSave);
   if (state.undoAlias !== null) hints.push(t.footerUndo(state.undoAlias));
   const manage = [t.footerAdd, t.footerDetails, t.footerRename, t.footerRemove, t.footerQuit];

@@ -12,7 +12,14 @@ import {
 } from '../core/guards.ts';
 import { resolveIndexPath } from '../core/paths.ts';
 import { deriveProfileId } from '../core/token-codec.ts';
-import type { AccountIndex, AccountRecord, CodexAuthKind, DecodedCodexCredential } from '../types.ts';
+import type {
+  AccountIndex,
+  AccountQuotaSnapshot,
+  AccountRecord,
+  CodexAuthKind,
+  DecodedCodexCredential,
+  QuotaWindow,
+} from '../types.ts';
 
 const INDEX_SCHEMA_VERSION = 1;
 const MAX_API_KEY_HINT_LENGTH = 32;
@@ -107,6 +114,28 @@ function validateAccountIdConsistency(id: string, email: string | null, accountI
   throw new Error(`Invalid account entry at index ${idx}: unsupported account id format.`);
 }
 
+const MAX_QUOTA_WINDOWS = 4;
+
+function parseQuotaWindow(raw: unknown): QuotaWindow | null {
+  if (!isRecord(raw)) return null;
+  const { minutes, remainingPercent, resetsAtMs } = raw;
+  if (typeof minutes !== 'number' || !Number.isSafeInteger(minutes) || minutes <= 0) return null;
+  if (typeof remainingPercent !== 'number' || !(remainingPercent >= 0 && remainingPercent <= 100)) return null;
+  if (resetsAtMs !== null && (typeof resetsAtMs !== 'number' || !Number.isSafeInteger(resetsAtMs) || resetsAtMs <= 0))
+    return null;
+  return { minutes, remainingPercent, resetsAtMs };
+}
+
+// A quota snapshot is a cache, so a malformed one is dropped instead of rejecting the whole index.
+function parseQuotaSnapshot(raw: unknown): AccountQuotaSnapshot | null {
+  if (!isRecord(raw) || !Array.isArray(raw.windows) || raw.windows.length > MAX_QUOTA_WINDOWS) return null;
+  const capturedAt = nonEmptyStr(raw.capturedAt);
+  if (capturedAt === undefined || !isStrictIsoTimestamp(capturedAt)) return null;
+  const windows = raw.windows.map(parseQuotaWindow);
+  if (windows.length === 0 || windows.some((w) => w === null)) return null;
+  return { capturedAt, windows: windows.filter((w): w is QuotaWindow => w !== null) };
+}
+
 function parseAccountRecord(raw: unknown, idx: number): AccountRecord {
   if (!isRecord(raw)) {
     throw new Error(`Invalid account entry at index ${idx}: expected object.`);
@@ -161,6 +190,8 @@ function parseAccountRecord(raw: unknown, idx: number): AccountRecord {
     lastSwitchedAt = rawLastSwitched;
   }
 
+  const lastQuota = raw.lastQuota === null || raw.lastQuota === undefined ? null : parseQuotaSnapshot(raw.lastQuota);
+
   return {
     id,
     alias,
@@ -175,6 +206,7 @@ function parseAccountRecord(raw: unknown, idx: number): AccountRecord {
     savedAt,
     updatedAt,
     lastSwitchedAt,
+    ...(lastQuota !== null ? { lastQuota } : {}),
   };
 }
 

@@ -15,9 +15,9 @@ Keep one <code>$CODEX_HOME</code> for work and personal accounts. Your OS keyrin
 
 [Install](#install) · [Quick start](#quick-start) · [Commands](#commands) · [Local demo](#try-the-cli-locally) · [简体中文](README.zh-CN.md)
 
-<img src="assets/preview.png" width="100%" alt="gpt-switch with work active, personal selected, sample remaining quota and reset times for work">
+<img src="assets/preview.png" width="100%" alt="gpt-switch with work active, personal selected, sample quota and reset times for work, and saved quota for both accounts">
 <br>
-<sub>Select an account with the arrow keys, press <kbd>Enter</kbd> to switch, press <kbd>u</kbd> to switch back, or press <kbd>v</kbd> to check quota online via Codex.</sub>
+<sub>Select an account with the arrow keys, press <kbd>Enter</kbd> to switch, press <kbd>u</kbd> to switch back, or press <kbd>g</kbd> to refresh quota online via Codex.</sub>
 
 </div>
 
@@ -26,7 +26,8 @@ Keep one <code>$CODEX_HOME</code> for work and personal accounts. Your OS keyrin
 `gpt-switch` enforces these local boundaries in code and automated validation:
 
 - Zero runtime dependencies. `package.json` omits `dependencies`, and `dist/cli.mjs` runs on Node.js built-ins alone.
-- Listing, switching, and local diagnostics work offline. Only a manual quota check starts Codex for online access. `scripts/validate-security.mts` parses `src/` with `oxc-parser` and blocks `fetch()`, `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dgram`, `node:dns`, `node:module`, dynamic non-literal `import()`, and OpenAI API URLs.
+- Listing, switching, and local diagnostics work offline. Only an explicit quota refresh (`g` in the picker, `gpt-switch quota`, or `--quota`) starts Codex for online access. `scripts/validate-security.mts` parses `src/` with `oxc-parser`, allows only the Node built-ins the runtime uses (`node:child_process`, `node:crypto`, `node:fs`, `node:os`, `node:path`, `node:readline`, `node:url`), and blocks `fetch()`, `WebSocket`, `eval()`, the `Function` constructor, dynamic non-literal `import()`, and OpenAI API URLs. `pnpm dist:check` applies the same checks to the shipped `dist/cli.mjs` and `dist/index.mjs`.
+- Helper binaries resolve from absolute `PATH` entries only. `codex`, `secret-tool`, `powershell.exe`, `ps`, and the other helpers never run from the current directory or from relative entries such as `.`. `/usr/bin/security` is called by absolute path. `gpt-switch doctor` lists the path each helper resolves to.
 - Zero third-party OAuth clients, API proxies, or background quota polling. Official `codex login` performs all authentication.
 - Zero plaintext account backups on disk. Saved credentials live in the OS native keyring under service `gpt-switch-vault`, and secrets pass to OS keyring tools over `stdin` only.
 - Zero forced process kills. `src/` never calls `SIGKILL`, `pkill -9`, or `taskkill /F`.
@@ -79,8 +80,8 @@ irm https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/instal
 Choose one command to install the package from the GitHub release.
 
 ```sh
-npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.1/gpt-switch-0.2.1.tgz
-pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.1/gpt-switch-0.2.1.tgz
+npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.3.0/gpt-switch-0.3.0.tgz
+pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.3.0/gpt-switch-0.3.0.tgz
 ```
 
 ## Quick start
@@ -124,12 +125,14 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.1/g
 | Switch | Select an account with the arrows or a number and press Enter. If only the managed daemon is running, the picker restarts it automatically. |
 | With the CLI or desktop app open | At the prompt, press Enter to switch and restart the detected desktop app and daemon, `s` to switch only, or Esc to cancel. Reopen existing Codex CLI sessions manually. |
 | Switch back | Press `u`. Like `gpt-switch -`, this selects the other account if two are saved and there is no previous switch. |
-| Check quota | Press `v` in the picker to check the **active login** online via Codex. Press `v` or Esc to cancel or hide the result. Press `v` to retry a failed check. |
+| Refresh quota | Press `g` to refresh the **active login** online via Codex. Press Esc to cancel a refresh in progress. |
 | Inspect | Press `i` for the selected identity and current storage location. Press `i` or Esc to close. |
 | Refresh | Press Enter on the active account to reread the login, or sync a refreshed credential when prompted. |
 | Manage backups | Press `a` to add, `s` to save, `r` to rename, or `d` to review a removal. Only `y` removes the backup. The active login stays signed in. |
 
-Bars show the percentage remaining. Times are local. The picker shows only the windows returned by Codex, such as five-hour and weekly limits. It requests `account/rateLimits/read` through the official [App Server](https://learn.chatgpt.com/docs/app-server). Codex may also check workspaces and plugins at startup. The picker never polls, stores quota in the account index, or opens inactive backups for this check. It drops results if the login changes or it cannot verify the user and workspace. API key logins have no quota action. You can also run `/status` in a new Codex session.
+Outside the picker, `gpt-switch quota` refreshes the active login, and `gpt-switch current --quota` or `gpt-switch use <target> --quota` refreshes it along with the command. If the refresh after `use` fails, the switch still stands.
+
+Percentages show what remains. Times are local. Only the windows returned by Codex appear, such as `5h` and `7d`. The refresh requests `account/rateLimits/read` through the official [App Server](https://learn.chatgpt.com/docs/app-server). Codex may also check workspaces and plugins at startup. A saved account keeps its latest snapshot in `accounts.json` (percentages and reset times only, no credentials), so the picker, `list`, and `current` show the last result and its age offline. A window past its reset time shows 100%. The tool never polls or opens inactive backups for this check. It drops a result if the login changes during the refresh or it cannot verify the user and workspace. API key logins have no quota action. You can also run `/status` in a new Codex session.
 
 When switching or signing out interactively with an unsaved login, press Enter to save first or Esc to cancel. Discarding an unsaved login requires the explicit `--discard-unsaved` command flag.
 
@@ -195,6 +198,8 @@ When switching or signing out interactively with an unsaved login, press Enter t
 | `auto` | On macOS and Linux, reads `auth.json` only if the keyring entry is absent. After a failed keyring write, clears the stale entry before writing the file. Read or deletion errors stop the operation. Windows uses `auth.json`. |
 | `ephemeral` | Refused with an explicit error because in-memory credentials cannot be switched persistently. |
 
+In `file` mode, and in `auto` mode after a failed keyring write, the active login is a plaintext `auth.json`. Switch results and `gpt-switch current` label it `auth.json (plaintext)`. Saved backups stay in the OS keyring either way. On Windows, the `0600` and `0700` modes have no effect, so `auth.json` and `accounts.json` rely on the ACL of your user profile directory.
+
 File mode can update the target of an `auth.json` symlink. Operations that remove `auth.json`, including `add` and `logout`, refuse to unlink it.
 
 ## Safe switching
@@ -226,7 +231,13 @@ Run `pnpm demo` in the source directory. The Chinese TUI uses two simulated acco
 
 Run `node --test tests/cli-e2e.test.ts` to check the bundled CLI. On macOS, the tests use a disposable keychain. If Codex CLI is available, the tests use synthetic API keys to check `codex login status` after switching, switching back, and signing out.
 
-### Prepare a local release
+### Release
+
+Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`. The gate checks that the tag matches `package.json`, that `CHANGELOG.md` has a `## gpt-switch vX.Y.Z` section, that a stable tag is reachable from `main`, and runs `pnpm dist:check --git-clean` and `pnpm verify`. The workflow then builds `gpt-switch.mjs`, `gpt-switch-<version>.tgz`, and `SHA256SUMS.txt`, checks the `sha256` in `Formula/gpt-switch.rb`, and publishes the GitHub Release. If `HOMEBREW_TAP_TOKEN` is set, it commits the Formula to `ifelseboyxx/homebrew-tap`. If `NPM_TOKEN` is set, it runs `npm publish --provenance`.
+
+To inspect the same files locally, run `pnpm release:prepare`.
+
+#### Local release files
 
 Run `pnpm release:prepare`. It runs `pnpm verify` and `pnpm dist:check` before packaging. It uploads nothing. If a source change invalidates the Formula, run `pnpm build && pnpm formula:sync` and retry.
 

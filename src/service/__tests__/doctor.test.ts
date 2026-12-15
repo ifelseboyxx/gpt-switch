@@ -9,7 +9,7 @@ import { CHUNK_MANIFEST_V2_PREFIX, VAULT_KEYRING_SERVICE } from '../../core/cons
 import { resolveCodexAuthPath } from '../../core/paths.ts';
 import { createMemoryKeyring } from '../../keyring/memory.ts';
 import type { DoctorCheck, DoctorReport } from '../../types.ts';
-import { runDoctor } from '../doctor.ts';
+import { buildHelperBinaryCheck, runDoctor } from '../doctor.ts';
 import { createAccountSwitcherService } from '../switcher.ts';
 
 function makeTempDir(): string {
@@ -317,6 +317,24 @@ void describe('runDoctor', () => {
       assert.equal(findCheck(symReport, 'runtime-node').severity, 'fail');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  void it('lists resolved helper paths and warns about relative PATH entries', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpt-switch-doctor-path-'));
+    try {
+      const codexName = process.platform === 'win32' ? 'codex.exe' : 'codex';
+      fs.writeFileSync(path.join(dir, codexName), '#!/bin/sh\n', { mode: 0o755 });
+      const clean = buildHelperBinaryCheck({ PATH: dir }, process.platform);
+      assert.equal(clean.severity, 'ok');
+      assert.equal(clean.detail?.includes(`codex=${path.join(dir, codexName)}`), true);
+
+      const sep = process.platform === 'win32' ? ';' : ':';
+      const tainted = buildHelperBinaryCheck({ PATH: ['.', dir].join(sep) }, process.platform);
+      assert.equal(tainted.severity, 'warn');
+      assert.equal(tainted.detail?.includes('Ignored PATH entries: "."'), true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

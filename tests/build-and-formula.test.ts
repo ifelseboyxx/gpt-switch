@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import { runDistCheck } from '../scripts/dist-check.mts';
 import { checkHomebrewFormula, renderHomebrewFormula } from '../scripts/sync-formula.mts';
-import { validateSecurityAndArchitecture } from '../scripts/validate-security.mts';
+import { validateRuntimeBundle, validateSecurityAndArchitecture } from '../scripts/validate-security.mts';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -55,19 +55,31 @@ void describe('build artifacts, Formula parity, and security guardrails', () => 
         path.join(tmpRoot, 'src', 'core', 'bad.ts'),
         [
           "import https from 'node:https';",
+          "import vm from 'node:vm';",
           "import { helper } from '../service/other.ts';",
-          'export const x = [https, helper, fetch("https://chatgpt.com/backend-api/wham/usage")];',
+          'export const x = [https, vm, helper, fetch("https://chatgpt.com/backend-api/wham/usage")];',
+          'export const ws = new WebSocket("wss://example.invalid");',
           '',
         ].join('\n'),
       );
       const issues = validateSecurityAndArchitecture(tmpRoot);
       assert.ok(issues.some((i) => i.reason.includes('runtime dependency') || i.reason.includes('dependencies')));
-      assert.ok(issues.some((i) => i.reason.includes('forbidden module import: node:https')));
+      assert.ok(issues.some((i) => i.reason.includes('module not in runtime allowlist: node:https')));
+      assert.ok(issues.some((i) => i.reason.includes('module not in runtime allowlist: node:vm')));
+      assert.ok(issues.some((i) => i.reason.includes('global network client')));
       assert.ok(issues.some((i) => i.reason.includes('layer violation: core cannot import service')));
       assert.ok(issues.some((i) => i.reason.includes('network fetch()')));
       assert.ok(issues.some((i) => i.reason.includes('ChatGPT backend API endpoint')));
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  void it('applies the runtime security checks to the shipped dist bundle', () => {
+    const cli = fs.readFileSync(path.join(ROOT_DIR, 'dist', 'cli.mjs'), 'utf8');
+    assert.deepEqual(validateRuntimeBundle('dist/cli.mjs', cli), []);
+    const tampered = `${cli}\nawait fetch("https://example.invalid");\n`;
+    const reasons = validateRuntimeBundle('dist/cli.mjs', tampered).map((i) => i.reason);
+    assert.ok(reasons.some((r) => r.includes('network fetch()')));
   });
 });

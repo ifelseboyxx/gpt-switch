@@ -111,8 +111,8 @@ void describe('runCli end-to-end commands', () => {
     assert.equal(help.code, 0);
     assert.ok(help.stdout.includes(`${APP_NAME} v${APP_VERSION}`));
     assert.match(help.stdout, /codex login/);
-    assert.match(help.stdout, /\[v\].*online/);
-    assert.equal(help.stdout.includes('--quota'), false);
+    assert.match(help.stdout, /\[g\].*online/);
+    assert.equal(help.stdout.includes('--quota'), true);
 
     const ver = await h.run(['--version']);
     assert.equal(ver.code, 0);

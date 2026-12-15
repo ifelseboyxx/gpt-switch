@@ -1,3 +1,14 @@
+## gpt-switch v0.3.0
+
+- Quota now matches `agy-switch`. Press `g` in the picker to refresh the active login's quota, and Esc to cancel a refresh in progress. The old `v` toggle is gone.
+- `gpt-switch quota` refreshes from the command line. Add `--quota` to `current` or `use` to refresh along with the command. A failed refresh after `use` keeps the switch.
+- Each saved account keeps its latest quota snapshot in `accounts.json` (window percentages and reset times, no credentials). The picker, `list`, and `current` show it offline with its age, and a window past its reset shows 100%. Older versions ignore the new field.
+- Helper binaries (`codex`, `secret-tool`, `powershell.exe`, `ps`, and others) now resolve from system directories first, then absolute `PATH` entries. The current directory and relative entries such as `.` are never searched, so a planted binary there cannot receive credentials. `gpt-switch doctor` lists the path each helper resolves to.
+- Switch results and `gpt-switch current` label an `auth.json` active slot as plaintext, including the `auto` mode fallback after a failed keyring write.
+- The security validator allows only the Node built-ins the runtime uses, blocks `WebSocket`, `eval()`, and the `Function` constructor, and `pnpm dist:check` applies the same checks to `dist/cli.mjs` and `dist/index.mjs`.
+- GitHub Actions now runs `pnpm dist:check --git-clean` and `pnpm verify` on Linux, macOS, and Windows for pushes to `main` and pull requests.
+- Release tags publish the GitHub Release assets and `SHA256SUMS.txt` from CI after the same gate. The workflow can also sync the Homebrew tap and publish to npm with provenance.
+
 ## gpt-switch v0.2.1
 
 - On macOS and Linux, switching accounts in the picker now restarts the managed Codex daemon for the current `CODEX_HOME`. If only the daemon is running, one Enter is enough.

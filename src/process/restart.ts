@@ -1,5 +1,5 @@
 import { defaultCommandRunner } from '../core/command-runner.ts';
-import { CODEX_HOME_ENV } from '../core/constants.ts';
+import { CODEX_BIN, CODEX_HOME_ENV } from '../core/constants.ts';
 import { sanitizeDiagnosticText } from '../core/guards.ts';
 import type {
   RestartDaemonOptions,
@@ -193,7 +193,7 @@ export async function restartCodexDaemon(
   const timeoutMs = Math.max(1, options.timeoutMs ?? DAEMON_RESTART_TIMEOUT_MS);
   const env = buildDaemonRestartEnv(options.env ?? process.env, options.codexHome);
   try {
-    const res = await runCommand('codex', ['app-server', 'daemon', 'restart'], { timeoutMs, env });
+    const res = await runCommand(CODEX_BIN, ['app-server', 'daemon', 'restart'], { timeoutMs, env });
     if (res.code !== 0) {
       const output = res.stderr.trim().length > 0 ? res.stderr : res.stdout;
       const detail = sanitizeDiagnosticText(output, `exit ${res.code}`);

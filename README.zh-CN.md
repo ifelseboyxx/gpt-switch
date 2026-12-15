@@ -15,9 +15,9 @@
 
 [安装](#安装) · [快速上手](#快速上手) · [命令一览](#命令一览) · [本地自测](#本地自测) · [English](README.md)
 
-<img src="assets/preview.zh-CN.png" width="100%" alt="gpt-switch 交互界面，当前账号为 work，光标选中 personal，展示 work 的模拟剩余额度与重置时间">
+<img src="assets/preview.zh-CN.png" width="100%" alt="gpt-switch 交互界面，当前账号为 work，光标选中 personal，展示 work 的模拟额度与重置时间，以及两个账号已保存的额度">
 <br>
-<sub>用方向键选择账号，按 <kbd>Enter</kbd> 切换，按 <kbd>u</kbd> 切回，按 <kbd>v</kbd> 由 Codex 联网查当前账号额度。</sub>
+<sub>用方向键选择账号，按 <kbd>Enter</kbd> 切换，按 <kbd>u</kbd> 切回，按 <kbd>g</kbd> 由 Codex 联网刷新当前账号额度。</sub>
 
 </div>
 
@@ -26,7 +26,8 @@
 `gpt-switch` 通过代码边界和静态检查保证以下行为：
 
 - 零运行时依赖。`package.json` 不声明 `dependencies`，打包后的 `dist/cli.mjs` 仅依赖 Node.js 内置模块。
-- 查看列表、切换账号和本地体检均离线运行。只有按下 <kbd>v</kbd> 查额度时，工具才启动官方 Codex 联网。`scripts/validate-security.mts` 使用 `oxc-parser` 对 `src/` 做 AST 静态检查，禁止 `fetch()`、`node:http`、`node:https`、`node:http2`、`node:net`、`node:tls`、`node:dgram`、`node:dns`、`node:module`、非常量动态 `import()` 以及 OpenAI 远端 API 地址。
+- 查看列表、切换账号和本地体检均离线运行。只有显式刷新额度（交互界面按 <kbd>g</kbd>、`gpt-switch quota` 或 `--quota`）时，工具才启动官方 Codex 联网。`scripts/validate-security.mts` 使用 `oxc-parser` 对 `src/` 做 AST 静态检查，只允许运行时实际用到的 Node 内置模块（`node:child_process`、`node:crypto`、`node:fs`、`node:os`、`node:path`、`node:readline`、`node:url`），并禁止 `fetch()`、`WebSocket`、`eval()`、`Function` 构造器、非常量动态 `import()` 以及 OpenAI 远端 API 地址。`pnpm dist:check` 对实际分发的 `dist/cli.mjs` 与 `dist/index.mjs` 执行同一套检查。
+- 辅助二进制只从 `PATH` 中的绝对路径目录解析。`codex`、`secret-tool`、`powershell.exe`、`ps` 等不会从当前目录或 `.` 这类相对条目加载，`/usr/bin/security` 直接按绝对路径调用。`gpt-switch doctor` 会列出每个辅助二进制实际解析到的路径。
 - 无第三方 OAuth 客户端、无 API 代理、无后台额度轮询。所有登录均由官方 `codex login` 完成。
 - 磁盘不落盘明文备份。已保存账号凭据只存于 OS keyring 的 `gpt-switch-vault` 服务中，写入子进程时仅通过 `stdin` 传递。
 - 不强制终止进程。`src/` 禁止调用 `SIGKILL`、`pkill -9` 或 `taskkill /F`。
@@ -79,8 +80,8 @@ irm https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/instal
 从 GitHub Release 安装，任选一条命令。
 
 ```sh
-npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.1/gpt-switch-0.2.1.tgz
-pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.1/gpt-switch-0.2.1.tgz
+npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.3.0/gpt-switch-0.3.0.tgz
+pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.3.0/gpt-switch-0.3.0.tgz
 ```
 
 ## 快速上手
@@ -124,12 +125,14 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.1/g
 | 切换 | 用方向键或数字键选中账号，按 Enter。只有后台 daemon 在运行时，切换后自动重启 daemon。 |
 | 有正在运行的终端或桌面端 | 在确认界面按 Enter 切换并重启检测到的桌面端和 daemon，按 `s` 仅切换，按 Esc 取消。已有的 Codex CLI 会话需手动重开。 |
 | 切回 | 按 `u`，与 `gpt-switch -` 一致。只有两个已保存账号时，没有上次切换记录也能切到另一个。 |
-| 查额度 | 在列表中按 `v`，由官方 Codex 联网查询**当前登录**。再次按 `v` 或 Esc 可取消或收起，失败后按 `v` 重试。 |
+| 刷新额度 | 按 `g` 由官方 Codex 联网刷新**当前登录**的额度，刷新中按 Esc 取消。 |
 | 查看详情 | 按 `i` 查看选中账号的完整身份和当前存储位置，再按 `i` 或 Esc 收起。 |
 | 刷新 | 在当前账号上按 Enter 重新读取登录状态。如提示同步，按 Enter 会更新备份。 |
 | 管理备份 | `a` 添加，`s` 保存，`r` 重命名，`d` 打开删除确认。只有 `y` 确认删除备份，当前登录会保留。 |
 
-额度条表示剩余比例，时间为本地时间。仅显示 Codex 返回的窗口，例如 5 小时和周额度。查询使用官方 [App Server](https://learn.chatgpt.com/docs/app-server) 的 `account/rateLimits/read`。Codex 启动时也可能联网检查工作区和插件。工具不轮询，不将额度写入账号索引，不读取其他账号的备份来查额度。若登录变更、无法核实身份或工作区，则不显示该结果。API Key 登录不提供此入口。也可在新开的 Codex 会话中输入 `/status`。
+在交互界面之外，`gpt-switch quota` 刷新当前登录的额度，`gpt-switch current --quota` 与 `gpt-switch use <目标> --quota` 在执行命令的同时刷新。`use` 之后的刷新失败不影响已完成的切换。
+
+百分比表示剩余比例，时间为本地时间。仅显示 Codex 返回的窗口，例如 `5h` 和 `7d`。刷新使用官方 [App Server](https://learn.chatgpt.com/docs/app-server) 的 `account/rateLimits/read`。Codex 启动时也可能联网检查工作区和插件。已保存账号会在 `accounts.json` 中保留最近一次快照（只有百分比和重置时间，不含凭据），交互界面、`list` 与 `current` 离线显示该结果及其时间。已过重置时间的窗口显示 100%。工具不轮询，不读取其他账号的备份来查额度。若刷新期间登录变更、无法核实身份或工作区，则丢弃该结果。API Key 登录不提供此入口。也可在新开的 Codex 会话中输入 `/status`。
 
 当前登录未保存时，交互式切换或登出会提示先保存，按 Esc 取消。需要明确放弃未保存登录时，使用对应命令的 `--discard-unsaved`。
 
@@ -195,6 +198,8 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.1/g
 | `auto` | macOS 和 Linux 只在确认 keyring 条目不存在时读取 `auth.json`。写入 keyring 失败时，须先清除旧条目才能回退到文件。读取或清除失败会中止操作。Windows 直接使用 `auth.json`。 |
 | `ephemeral` | 凭据仅存于 Codex 进程内存，无法持久化切换，`gpt-switch` 会显式拒绝并报错。 |
 
+`file` 模式下，以及 `auto` 模式写入 keyring 失败回退后，当前登录以明文 `auth.json` 保存，切换结果与 `gpt-switch current` 会标注 `auth.json（明文）`。已保存账号的备份始终在 OS keyring 中。Windows 上 `0600`、`0700` 权限位不生效，`auth.json` 与 `accounts.json` 依赖用户目录的 ACL 保护。
+
 文件模式下可以通过符号链接更新 `auth.json`。需要删除 `auth.json` 的操作（包括 `add` 和 `logout`）遇到符号链接会停止。
 
 ## 安全切换机制
@@ -226,7 +231,13 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.2.1/g
 
 运行 `node --test tests/cli-e2e.test.ts` 检查打包后的 CLI。macOS 使用临时钥匙串。检测到本机 Codex CLI 时，测试还会用模拟 API key 验证 `codex login status` 能跟随切换、切回和登出。
 
-### 在本地准备发行文件
+### 发布
+
+推送 `vX.Y.Z` tag 会触发 `.github/workflows/release.yml`。门禁检查 tag 与 `package.json` 版本一致、`CHANGELOG.md` 含 `## gpt-switch vX.Y.Z` 段落、稳定版 tag 可从 `main` 到达，并运行 `pnpm dist:check --git-clean` 与 `pnpm verify`。通过后构建 `gpt-switch.mjs`、`gpt-switch-<版本号>.tgz` 和 `SHA256SUMS.txt`，核对 `Formula/gpt-switch.rb` 的 `sha256`，再发布 GitHub Release。配置了 `HOMEBREW_TAP_TOKEN` 时，把 Formula 提交到 `ifelseboyxx/homebrew-tap`；配置了 `NPM_TOKEN` 时，执行 `npm publish --provenance`。
+
+如需在本地检查同一批文件，运行 `pnpm release:prepare`。
+
+#### 本地发行文件
 
 运行 `pnpm release:prepare`。命令依次执行 `pnpm verify`、`pnpm dist:check` 和打包，不会上传文件。若修改源码后 Formula 校验失败，先运行 `pnpm build && pnpm formula:sync`，再重新执行。
 

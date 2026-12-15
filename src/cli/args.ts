@@ -27,6 +27,8 @@ const COMMAND_ALIASES: Readonly<Record<string, CliCommand>> = {
   rm: 'remove',
   delete: 'remove',
   logout: 'logout',
+  quota: 'quota',
+  usage: 'quota',
   doctor: 'doctor',
   help: 'help',
   version: 'version',
@@ -64,6 +66,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let discardUnsaved = false;
   let restartApp = false;
   let restartDaemon = false;
+  let quota = false;
   let noColor = false;
   let alias: string | undefined;
   let lang: CliLocale | undefined;
@@ -106,6 +109,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
     if (token === '--restart-daemon') {
       restartDaemon = true;
+      continue;
+    }
+    if (token === '--quota') {
+      quota = true;
       continue;
     }
     if (token === '--no-color') {
@@ -165,6 +172,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       throw new Error('--force requires use, add, logout or remove.');
     if (command !== 'use' && restartApp) throw new Error('--restart-app requires use.');
     if (command !== 'use' && restartDaemon) throw new Error('--restart-daemon requires use.');
+    if (command !== 'use' && command !== 'current' && quota) throw new Error('--quota requires current or use.');
     const addAlias = alias ?? positionals[0];
     if (command === 'add' && addAlias !== undefined) normalizeAlias(addAlias);
   }
@@ -177,6 +185,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     discardUnsaved,
     restartApp,
     restartDaemon,
+    quota,
     noColor,
     alias,
     lang,

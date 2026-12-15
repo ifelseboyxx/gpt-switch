@@ -15,6 +15,15 @@ export interface DecodedCodexCredential {
 	readonly tokenFingerprint: string;
 	readonly payloadFingerprint: string;
 }
+export interface QuotaWindow {
+	readonly minutes: number;
+	readonly remainingPercent: number;
+	readonly resetsAtMs: number | null;
+}
+export interface AccountQuotaSnapshot {
+	readonly capturedAt: string;
+	readonly windows: readonly QuotaWindow[];
+}
 export interface AccountRecord {
 	readonly id: string;
 	readonly alias: string;
@@ -29,6 +38,7 @@ export interface AccountRecord {
 	readonly savedAt: string;
 	readonly updatedAt: string;
 	readonly lastSwitchedAt: string | null;
+	readonly lastQuota?: AccountQuotaSnapshot | null;
 }
 export interface AccountIndex {
 	readonly version: 1;
@@ -241,6 +251,13 @@ export interface SwitcherServiceDeps {
 		restarted: boolean;
 		reason?: string;
 	}>;
+	readonly readQuota?: (credential: DecodedCodexCredential, codexHome: string, env: NodeJS.ProcessEnv, signal: AbortSignal) => Promise<readonly QuotaWindow[]>;
+}
+export interface RefreshQuotaResult {
+	readonly account: AccountRecord | null;
+	readonly email: string | null;
+	readonly quota: AccountQuotaSnapshot;
+	readonly persisted: boolean;
 }
 export interface ListAccountsResult {
 	readonly accounts: readonly AccountRecord[];
@@ -261,6 +278,10 @@ export interface AccountSwitcherService {
 	listAccounts(): Promise<ListAccountsResult>;
 	detectRunningProcesses(): Promise<readonly RunningProcessInfo[]>;
 	probeActiveCredential(): Promise<DecodedCodexCredential | null>;
+	canRefreshQuota(credential: DecodedCodexCredential | null): boolean;
+	refreshActiveQuota(options?: {
+		readonly signal?: AbortSignal;
+	}): Promise<RefreshQuotaResult>;
 	saveCurrentAccount(options?: SaveAccountOptions): Promise<SaveAccountResult>;
 	switchAccount(query: string, options?: SwitchAccountOptions): Promise<SwitchAccountResult>;
 	renameAccount(query: string, newAlias: string): Promise<RenameAccountResult>;
@@ -281,7 +302,7 @@ export interface DoctorDeps {
 	readonly nodeVersion?: string;
 	readonly detectProcesses?: () => Promise<readonly RunningProcessInfo[]>;
 }
-export type CliCommand = "tui" | "list" | "current" | "save" | "add" | "use" | "rename" | "remove" | "logout" | "doctor" | "help" | "version";
+export type CliCommand = "tui" | "list" | "current" | "save" | "add" | "use" | "rename" | "remove" | "logout" | "quota" | "doctor" | "help" | "version";
 export type CliLocale = "en" | "zh";
 export interface ParsedCliArgs {
 	readonly command: CliCommand;
@@ -291,6 +312,7 @@ export interface ParsedCliArgs {
 	readonly discardUnsaved: boolean;
 	readonly restartApp: boolean;
 	readonly restartDaemon: boolean;
+	readonly quota: boolean;
 	readonly noColor: boolean;
 	readonly alias?: string;
 	readonly lang?: CliLocale;
@@ -325,7 +347,7 @@ export type AccountIssue = {
 	readonly code: "process-probe" | "unsaved" | "ephemeral-store" | "unsupported-store";
 	readonly detail: string;
 } | {
-	readonly code: "session-changed" | "no-session" | "no-previous" | "alias-exhausted" | "probe-cancelled" | "running-cancelled" | "unsaved-cancelled" | "index-failed";
+	readonly code: "session-changed" | "no-session" | "no-previous" | "alias-exhausted" | "probe-cancelled" | "running-cancelled" | "unsaved-cancelled" | "index-failed" | "quota-unavailable";
 } | {
 	readonly code: "rollback-failed";
 	readonly sessionChanged: boolean;

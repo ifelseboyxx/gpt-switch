@@ -10,6 +10,7 @@ import { createMemoryKeyring } from '../../keyring/memory.ts';
 import { createAccountSwitcherService } from '../../service/switcher.ts';
 import type { DoctorReport } from '../../types.ts';
 import { formatHelpText } from '../format.ts';
+import { getCliMessages } from '../i18n-cli.ts';
 import { normalizeCliLocale, resolveCliLocale } from '../i18n.ts';
 import { runCli } from '../main.ts';
 import {
@@ -143,11 +144,17 @@ void describe('Identity formatting, CJK width, and localized relative time', () 
 });
 
 void describe('CLI and TUI language switching', () => {
+  void it('marks an auth.json active slot as plaintext in switch output', () => {
+    assert.match(getCliMessages('en').switchDone('a', 'b', 'file'), /auth\.json \(plaintext\)/);
+    assert.match(getCliMessages('zh').switchDone('a', 'b', 'file'), /auth\.json（明文）/);
+    assert.doesNotMatch(getCliMessages('en').switchDone('a', 'b', 'keyring'), /plaintext/);
+  });
+
   void it('keeps English help by default even under Chinese system LANG', async () => {
     const out = await runCliIsolated(['--help'], { env: { LANG: 'zh_CN.UTF-8', LC_ALL: 'zh_CN.UTF-8' } });
     assert.equal(out.includes('Offline account switching for OpenAI Codex CLI'), true);
     assert.equal(out.includes('--lang'), true);
-    assert.equal(out.includes('--quota'), false);
+    assert.equal(out.includes('--quota'), true);
   });
 
   void it('renders aligned Chinese help, list, and doctor output while keeping JSON unchanged', async () => {

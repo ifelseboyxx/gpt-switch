@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { createCodexActiveStore, decodeMacosHexJsonIfNeeded } from '../codex/active-store.ts';
+import { canQueryQuota, readCodexQuota } from '../codex/quota.ts';
 import { CODEX_HOME_ENV, VAULT_KEYRING_SERVICE } from '../core/constants.ts';
 import { withFileLock } from '../core/file-lock.ts';
 import { normalizeAlias, sanitizeDiagnosticText } from '../core/guards.ts';
@@ -47,6 +48,7 @@ import {
   resolveSavedAccount,
   resolveSwitchTarget,
 } from './guards.ts';
+import { refreshActiveQuota } from './quota-sync.ts';
 import {
   assertActiveUnchanged,
   commitSwitchCredentialAndIndex,
@@ -124,6 +126,12 @@ export function createAccountSwitcherService(deps: SwitcherServiceDeps): Account
     } catch (err: unknown) {
       rethrowStoreError(err);
     }
+  };
+
+  const probeActive = async (): Promise<DecodedCodexCredential | null> => {
+    const activeRead = await readActive();
+    if (activeRead.raw === null || activeRead.raw.trim().length === 0) return null;
+    return decodeCodexCredentialOffline(activeRead.raw);
   };
 
   const writeActive = async (rawSecret: string): Promise<CodexActiveLocation> => {
@@ -233,10 +241,23 @@ export function createAccountSwitcherService(deps: SwitcherServiceDeps): Account
       return detectProcesses();
     },
 
-    async probeActiveCredential(): Promise<DecodedCodexCredential | null> {
-      const activeRead = await readActive();
-      if (activeRead.raw === null || activeRead.raw.trim().length === 0) return null;
-      return decodeCodexCredentialOffline(activeRead.raw);
+    probeActiveCredential: probeActive,
+
+    canRefreshQuota(credential: DecodedCodexCredential | null): boolean {
+      return canQueryQuota(credential, env);
+    },
+
+    refreshActiveQuota(options: { readonly signal?: AbortSignal } = {}) {
+      const quotaCtx = {
+        codexHome,
+        switchHome,
+        lockPath,
+        env,
+        readQuota: deps.readQuota ?? readCodexQuota,
+        probeActive,
+        now: () => new Date(),
+      };
+      return refreshActiveQuota(quotaCtx, options.signal ?? new AbortController().signal);
     },
 
     async saveCurrentAccount(options: SaveAccountOptions = {}): Promise<SaveAccountResult> {

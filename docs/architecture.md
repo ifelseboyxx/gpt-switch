@@ -49,20 +49,20 @@ flowchart TD
 
 ### Static security gate
 
-`scripts/validate-security.mts` parses every non-test `.ts` and `.mts` file in `src/` with `oxc-parser` and fails verification if any of these rules break:
+`scripts/validate-security.mts` parses every non-test `.ts` and `.mts` file in `src/` with `oxc-parser` and fails verification if any of these rules break. `scripts/dist-check.mts` runs the same import and pattern checks (without the layer rule) on `dist/cli.mjs` and `dist/index.mjs`:
 
 - `package.json` declares any runtime `dependencies`.
-- Any `src/` file imports a third-party package or a forbidden Node built-in (`node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dgram`, `node:dns`, `node:dns/promises`, `node:module`, or bare equivalents).
-- Any `src/` file uses a non-literal dynamic `import()`, `createRequire`, `getBuiltinModule`, `fetch(`, `SIGKILL`, `pkill ... -9`, `taskkill ... /F`, or remote OpenAI URLs (`chatgpt.com/backend-api`, `auth.openai.com`, `api.openai.com/v1`).
+- Any `src/` file imports a third-party package, a bare built-in name, or a Node built-in outside `ALLOWED_BUILTIN_MODULES` (`node:child_process`, `node:crypto`, `node:fs`, `node:os`, `node:path`, `node:readline`, `node:url`). Adding a built-in requires adding it to the allowlist.
+- Any `src/` file uses a non-literal dynamic `import()`, `createRequire`, `getBuiltinModule`, `fetch(`, `WebSocket`, `EventSource`, `XMLHttpRequest`, `eval(`, the `Function` constructor, `process.binding`, `process.dlopen`, `SIGKILL`, `pkill ... -9`, `taskkill ... /F`, or remote OpenAI URLs (`chatgpt.com/backend-api`, `auth.openai.com`, `api.openai.com/v1`).
 - Any import crosses outside `LAYER_ORDER`.
 
 Offline JWT claim property names in `src/core/token-codec.ts` (`https://api.openai.com/profile` and `https://api.openai.com/auth`) are local OIDC JSON keys read from `id_token`, never network requests.
 
 ### On-demand quota
 
-The picker starts `codex app-server --listen stdio://` only on a manual quota request. The child inherits the selected Codex home and a restricted environment. It may perform its own network requests. No token is provided in arguments or JSON-RPC. `account/read` verifies the ChatGPT user and `account/rateLimits/read` must identify the active workspace. The adapter selects the Codex bucket and sorts windows by their reported duration.
+The tool starts `codex app-server --listen stdio://` only on an explicit quota request (`g` in the picker, `gpt-switch quota`, or `--quota`). The child inherits the selected Codex home and a restricted environment. It may perform its own network requests. No token is provided in arguments or JSON-RPC. `account/read` verifies the ChatGPT user and `account/rateLimits/read` must identify the active workspace. The adapter selects the Codex bucket and sorts windows by their reported duration.
 
-The TUI checks the active credential fingerprint before and after the read. An abort signal invalidates late replies on cancellation, another action, or exit. The result stays in the current view. Missing identity, unverifiable results and process failures never produce estimated percentages. The demo and disposable macOS keychain do not start the adapter.
+`src/service/quota-sync.ts` checks the active credential fingerprint before and after the read and discards the result if it changed. Under the file lock it stores the windows as `lastQuota` on the saved account that matches the queried credential; an unsaved login's result stays in the caller's memory. An abort signal invalidates late replies on cancellation, another action, or exit. Missing identity, unverifiable results and process failures never produce estimated percentages. The demo and disposable macOS keychain do not start the adapter.
 
 ## Storage contracts
 

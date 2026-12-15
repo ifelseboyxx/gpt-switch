@@ -10,25 +10,16 @@ import { walkFiles } from './lib/walk-files.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const FORBIDDEN_MODULES: ReadonlySet<string> = new Set([
-  'node:http',
-  'node:https',
-  'node:http2',
-  'node:net',
-  'node:tls',
-  'node:dgram',
-  'node:dns',
-  'node:dns/promises',
-  'node:module',
-  'http',
-  'https',
-  'http2',
-  'net',
-  'tls',
-  'dgram',
-  'dns',
-  'dns/promises',
-  'module',
+// Allowlist, not blocklist: any new builtin (node:vm, node:worker_threads, node:inspector, ...)
+// must be added here deliberately, with a reason, before runtime code can use it.
+const ALLOWED_BUILTIN_MODULES: ReadonlySet<string> = new Set([
+  'node:child_process',
+  'node:crypto',
+  'node:fs',
+  'node:os',
+  'node:path',
+  'node:readline',
+  'node:url',
 ]);
 
 const FORBIDDEN_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
@@ -41,6 +32,10 @@ const FORBIDDEN_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
   ['taskkill /F force termination', /taskkill[^\n]*\/F/i],
   ['createRequire dynamic module loader', /\bcreateRequire\b/],
   ['process.getBuiltinModule dynamic module loader', /\bgetBuiltinModule\b/],
+  ['global network client', /\b(?:WebSocket|EventSource|XMLHttpRequest)\b/],
+  ['eval() code execution', /\beval\s*\(/],
+  ['Function constructor code execution', /\bFunction\s*\(/],
+  ['native binding loader', /\bprocess\s*\.\s*(?:binding|_linkedBinding|dlopen)\b/],
 ];
 
 const LAYER_ORDER: Readonly<Record<string, ReadonlySet<string>>> = {
@@ -79,31 +74,74 @@ function extractStringLiteral(rawExpression: string): string | null {
   return null;
 }
 
-function checkModuleSpecifier(
-  spec: string,
-  rel: string,
-  sourceLayer: string,
-  allowedTargets: ReadonlySet<string>,
-  issues: SecurityIssue[],
-): void {
-  if (FORBIDDEN_MODULES.has(spec)) {
-    issues.push({ file: rel, reason: `forbidden module import: ${spec}` });
-    return;
+type SpecifierCheck = (spec: string, issues: SecurityIssue[]) => void;
+
+function checkExternalSpecifier(spec: string, rel: string, issues: SecurityIssue[]): void {
+  if (!ALLOWED_BUILTIN_MODULES.has(spec)) {
+    issues.push({ file: rel, reason: `module not in runtime allowlist: ${spec}` });
   }
-  if (!spec.startsWith('./') && !spec.startsWith('../')) {
-    if (!spec.startsWith('node:')) {
-      issues.push({ file: rel, reason: `third-party runtime dependency import forbidden: ${spec}` });
+}
+
+function layerSpecifierCheck(rel: string): SpecifierCheck {
+  const sourceLayer = resolveLayer(rel);
+  const allowedTargets = LAYER_ORDER[sourceLayer] ?? new Set<string>();
+  return (spec, issues) => {
+    if (!spec.startsWith('./') && !spec.startsWith('../')) {
+      checkExternalSpecifier(spec, rel, issues);
+      return;
     }
-    return;
+    const targetPosix = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec));
+    const targetLayer = resolveLayer(targetPosix);
+    if (!allowedTargets.has(targetLayer)) {
+      issues.push({
+        file: rel,
+        reason: `layer violation: ${sourceLayer} cannot import ${targetLayer} (${targetPosix})`,
+      });
+    }
+  };
+}
+
+function inspectRuntimeSource(rel: string, source: string, checkSpec: SpecifierCheck, issues: SecurityIssue[]): void {
+  for (const [label, pattern] of FORBIDDEN_PATTERNS) {
+    if (pattern.test(source)) {
+      issues.push({ file: rel, reason: `forbidden pattern detected: ${label}` });
+    }
   }
-  const targetPosix = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec));
-  const targetLayer = resolveLayer(targetPosix);
-  if (!allowedTargets.has(targetLayer)) {
+
+  const parsed = parseSync(rel, source);
+  if (parsed.errors.length > 0) {
     issues.push({
       file: rel,
-      reason: `layer violation: ${sourceLayer} cannot import ${targetLayer} (${targetPosix})`,
+      reason: `AST parse error prevents security inspection: ${parsed.errors.map((e) => e.message).join('; ')}`,
     });
+    return;
   }
+  for (const imp of parsed.module.staticImports) {
+    checkSpec(imp.moduleRequest.value, issues);
+  }
+  for (const exp of parsed.module.staticExports) {
+    for (const entry of exp.entries) {
+      if (entry.moduleRequest !== null && entry.moduleRequest !== undefined) {
+        checkSpec(entry.moduleRequest.value, issues);
+      }
+    }
+  }
+  for (const dyn of parsed.module.dynamicImports) {
+    const expr = source.slice(dyn.moduleRequest.start, dyn.moduleRequest.end);
+    const literal = extractStringLiteral(expr);
+    if (literal === null) {
+      issues.push({ file: rel, reason: `non-literal dynamic import() forbidden: ${expr.trim()}` });
+    } else {
+      checkSpec(literal, issues);
+    }
+  }
+}
+
+// The shipped bundle is what users run, so it gets the same pattern and builtin checks as src/.
+export function validateRuntimeBundle(rel: string, source: string): SecurityIssue[] {
+  const issues: SecurityIssue[] = [];
+  inspectRuntimeSource(rel, source, (spec, out) => checkExternalSpecifier(spec, rel, out), issues);
+  return issues;
 }
 
 function checkPackageRuntimeDependencies(resolvedRoot: string, issues: SecurityIssue[]): void {
@@ -149,43 +187,7 @@ export function validateSecurityAndArchitecture(projectRoot: string = root): Sec
 
   for (const abs of files) {
     const rel = path.relative(resolvedRoot, abs).split(path.sep).join('/');
-    const source = fs.readFileSync(abs, 'utf8');
-    const sourceLayer = resolveLayer(rel);
-    const allowedTargets = LAYER_ORDER[sourceLayer] ?? new Set<string>();
-
-    for (const [label, pattern] of FORBIDDEN_PATTERNS) {
-      if (pattern.test(source)) {
-        issues.push({ file: rel, reason: `forbidden pattern detected: ${label}` });
-      }
-    }
-
-    const parsed = parseSync(rel, source);
-    if (parsed.errors.length > 0) {
-      issues.push({
-        file: rel,
-        reason: `AST parse error prevents security inspection: ${parsed.errors.map((e) => e.message).join('; ')}`,
-      });
-      continue;
-    }
-    for (const imp of parsed.module.staticImports) {
-      checkModuleSpecifier(imp.moduleRequest.value, rel, sourceLayer, allowedTargets, issues);
-    }
-    for (const exp of parsed.module.staticExports) {
-      for (const entry of exp.entries) {
-        if (entry.moduleRequest !== null && entry.moduleRequest !== undefined) {
-          checkModuleSpecifier(entry.moduleRequest.value, rel, sourceLayer, allowedTargets, issues);
-        }
-      }
-    }
-    for (const dyn of parsed.module.dynamicImports) {
-      const expr = source.slice(dyn.moduleRequest.start, dyn.moduleRequest.end);
-      const literal = extractStringLiteral(expr);
-      if (literal === null) {
-        issues.push({ file: rel, reason: `non-literal dynamic import() forbidden: ${expr.trim()}` });
-      } else {
-        checkModuleSpecifier(literal, rel, sourceLayer, allowedTargets, issues);
-      }
-    }
+    inspectRuntimeSource(rel, fs.readFileSync(abs, 'utf8'), layerSpecifierCheck(rel), issues);
   }
   return issues;
 }

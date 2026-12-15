@@ -11,6 +11,7 @@ Repository guidance for automated agents working in `gpt-switch`.
 - `pnpm formula:sync` - regenerate `Formula/gpt-switch.rb` from `package.json` and `dist/cli.mjs`
 - `pnpm formula:check` - verify `Formula/gpt-switch.rb` matches `package.json` and `dist/cli.mjs`
 - `pnpm dist:check` - verify `dist/` freshness, `.d.mts` typechecking, executable bits, and `Formula/gpt-switch.rb` parity
+- `node scripts/release-meta.mts gate|notes|verify-ref` - tag, CHANGELOG, and remote-ref checks used by `.github/workflows/release.yml`
 - `node scripts/sync-homebrew-tap.mts --tap-dir <path>` - manually copy verified `Formula/gpt-switch.rb` into a local `homebrew-tap` checkout (never auto-runs during `verify` or `build`)
 
 ## Environment Variables
@@ -23,7 +24,7 @@ Repository guidance for automated agents working in `gpt-switch`.
 ## Non-Negotiable Invariants
 
 1. Zero runtime dependencies (`dependencies` in `package.json` must remain omitted or empty `{}`).
-2. Zero network modules, zero `fetch()`, zero direct remote OpenAI API calls, and zero `SIGKILL` in `src/`. Only an explicit quota keypress may start the official Codex App Server for online quota checks. Listing, switching and diagnostics stay offline.
+2. Zero network modules, zero `fetch()`, zero direct remote OpenAI API calls, and zero `SIGKILL` in `src/`. Only an explicit quota request (`g` in the picker, `gpt-switch quota`, or `--quota`) may start the official Codex App Server for online quota checks. Listing, switching and diagnostics stay offline.
 3. Never write raw credentials to `accounts.json`, logs, stdout, or stderr; never pass secrets in subprocess `argv`.
 4. Keep every source, script, and test file `<= 500` lines, LF-only, and free of pictographic emoji.
 5. Never touch the host user's real OS login keychain in tests; use `MemoryKeyring` or an isolated temporary keychain via `GPT_SWITCH_MACOS_KEYCHAIN`.

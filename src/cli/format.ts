@@ -19,6 +19,7 @@ import {
   formatPendingRestart,
 } from './i18n.ts';
 import { doctorHeader, type TerminalLogoMode } from './logo.ts';
+import { formatQuotaBadge, formatQuotaDetailLine } from './quota-format.ts';
 import {
   GLYPH,
   accent,
@@ -68,6 +69,8 @@ export function formatCurrentStatus(status: CurrentStatus, style: FormatStyle): 
     const drift = status.tokenDrifted ? warning(c.tagRefreshedOnSwitch, style.color) : muted(c.tagVaulted, style.color);
     const idDisplay = status.credential.email !== null ? `<${identity}>` : identity;
     lines.push(`${success(GLYPH.active, style.color)} ${strong(alias, style.color)} ${idDisplay}  ${meta}${drift}`);
+    const quota = formatQuotaDetailLine(status.matchedAccount.lastQuota, style.color, Date.now(), locale);
+    if (quota.length > 0) lines.push(`  ${muted(c.labelQuota, style.color)}  ${quota}`);
   } else {
     const idDisplay = status.credential.email !== null ? `<${identity}>` : identity;
     lines.push(`${warning(GLYPH.warn, style.color)} ${warning(c.tagUnsaved, style.color)} ${idDisplay}  ${meta}`);
@@ -104,22 +107,26 @@ export function formatAccountList(
   }));
   const aliasWidth = Math.max(visibleLength(c.colAlias), 5, ...safeAccounts.map((a) => visibleLength(a.alias)));
   const idWidth = Math.max(visibleLength(c.colIdentity), 8, ...safeAccounts.map((a) => visibleLength(a.identity)));
+  const badges = accounts.map((a) => formatQuotaBadge(a.lastQuota, style.color, nowMs, false));
+  const quotaWidth = Math.max(0, ...badges.map((b) => visibleLength(b)));
+  const quotaHeading = quotaWidth > 0 ? `${padEndVisible(c.labelQuota, quotaWidth)}  ` : '';
 
   lines.push(
     muted(
-      `  ${padEndVisible(c.colAlias, aliasWidth)}  ${padEndVisible(c.colIdentity, idWidth)}  ${c.colLastSwitched}`,
+      `  ${padEndVisible(c.colAlias, aliasWidth)}  ${padEndVisible(c.colIdentity, idWidth)}  ${quotaHeading}${c.colLastSwitched}`,
       style.color,
     ),
   );
-  for (const item of safeAccounts) {
+  for (const [i, item] of safeAccounts.entries()) {
     const acc = item.raw;
+    const quotaText = quotaWidth > 0 ? `${padEndVisible(badges[i] ?? '', quotaWidth)}  ` : '';
     const isActive = acc.id === activeId;
     const marker = isActive ? success(GLYPH.active, style.color) : muted(GLYPH.inactive, style.color);
     const aliasPadded = padEndVisible(item.alias, aliasWidth);
     const aliasText = isActive ? success(aliasPadded, style.color) : aliasPadded;
     const idText = padEndVisible(item.identity, idWidth);
     const switchedText = muted(formatRelativeTime(acc.lastSwitchedAt, nowMs, locale), style.color);
-    lines.push(`${marker} ${aliasText}  ${idText}  ${switchedText}`);
+    lines.push(`${marker} ${aliasText}  ${idText}  ${quotaText}${switchedText}`);
   }
 
   lines.push('');

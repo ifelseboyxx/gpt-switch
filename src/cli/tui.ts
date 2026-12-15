@@ -1,6 +1,7 @@
-import { canQueryQuota, type readCodexQuota } from '../codex/quota.ts';
+import { AccountError } from '../service/account-error.ts';
 import { chooseDefaultAlias, findSwitchBackTarget } from '../service/guards.ts';
 import type {
+  AccountQuotaSnapshot,
   AccountSwitcherService,
   CliLocale,
   ListAccountsResult,
@@ -13,13 +14,11 @@ import { detectTerminalLogoMode } from './logo.ts';
 import { MOTION_TIMING, createTerminalSurface, isReducedMotion } from './motion.ts';
 import { createTuiActions } from './tui-actions.ts';
 import { handleModalKey } from './tui-modal.ts';
-import { queryQuota, type QuotaView } from './tui-quota.ts';
 import { layoutTuiFrame } from './tui-view.ts';
 import type { TuiMode, TuiToast, TuiViewState, TuiViewport } from './tui-view.ts';
 import { GLYPH, success, warning } from './ui-tokens.ts';
 
 export interface TuiIo {
-  readonly readQuota?: typeof readCodexQuota;
   readonly stdin: NodeJS.ReadStream;
   readonly stdout: NodeJS.WriteStream;
   readonly color: boolean;
@@ -44,10 +43,12 @@ export async function runInteractiveTui(service: AccountSwitcherService, io: Tui
   );
   let mode: TuiMode = { kind: 'idle' };
   let details = false;
-  let quota: QuotaView = { kind: 'idle' };
+  let quotaRequest: AbortController | null = null;
+  // Quota of an unsaved login has no account record to live on, so it is kept only for this session.
+  let liveQuota: AccountQuotaSnapshot | null = null;
   const clearQuota = (): void => {
-    if (quota.kind === 'loading') quota.request.abort();
-    quota = { kind: 'idle' };
+    quotaRequest?.abort();
+    quotaRequest = null;
   };
   let toast: TuiToast | null = null;
   let spinnerFrame = 0;
@@ -70,7 +71,7 @@ export async function runInteractiveTui(service: AccountSwitcherService, io: Tui
   };
 
   const needsSpinner = (): boolean =>
-    !closed && !reducedMotion && (mode.kind === 'working' || mode.kind === 'guided-add');
+    !closed && !reducedMotion && (mode.kind === 'working' || mode.kind === 'guided-add' || quotaRequest !== null);
 
   const clearSettle = (): void => {
     if (settleTimer !== null) {
@@ -106,8 +107,9 @@ export async function runInteractiveTui(service: AccountSwitcherService, io: Tui
       runningProcesses,
       cursor,
       details,
-      quota:
-        !details && mode.kind === 'idle' && io.readQuota && canQueryQuota(list.status.credential) ? quota : undefined,
+      quotaRefreshing: quotaRequest !== null,
+      canRefreshQuota: service.canRefreshQuota(list.status.credential),
+      liveQuota,
       mode,
       toast,
       spinnerFrame,
@@ -195,6 +197,7 @@ export async function runInteractiveTui(service: AccountSwitcherService, io: Tui
         : list.accounts[cursor]?.id);
     if (list.status.credential?.payloadFingerprint !== nextList.status.credential?.payloadFingerprint) {
       clearQuota();
+      liveQuota = null;
       exitSummary = null;
     }
     list = nextList;
@@ -279,33 +282,31 @@ export async function runInteractiveTui(service: AccountSwitcherService, io: Tui
       toast = null;
     };
 
-    const toggleQuota = async (): Promise<void> => {
-      const { credential } = list.status;
-      if (!io.readQuota || details || !canQueryQuota(credential)) return;
-      dismissToast();
-      if (quota.kind === 'result' || quota.kind === 'loading') {
-        clearQuota();
-        draw();
-        return;
-      }
+    const refreshQuota = async (): Promise<void> => {
+      if (quotaRequest !== null || !service.canRefreshQuota(list.status.credential)) return;
       const request = new AbortController();
-      quota = { kind: 'loading', request };
+      quotaRequest = request;
+      dismissToast();
+      syncSpinner();
       draw();
       try {
-        const result = await queryQuota(service, credential, io.readQuota, env, request.signal);
+        const result = await service.refreshActiveQuota({ signal: request.signal });
         if (request.signal.aborted) return;
-        if (result === null) {
+        liveQuota = result.persisted ? null : result.quota;
+        await refreshState();
+      } catch (err: unknown) {
+        if (request.signal.aborted) return;
+        if (err instanceof AccountError && err.issue.code === 'session-changed') {
           await refreshState();
-          if (quota.kind === 'loading' && quota.request === request) clearQuota();
-          if (!closed && mode.kind === 'idle' && !details) setToast('info', t.toastRefreshedStatus);
-          return;
+          setToast('warn', t.toastQuotaAccountChanged);
+        } else {
+          setToast('err', formatDiagnostic(err, t.toastQuotaUnavailable, locale));
         }
-        quota = result;
-      } catch {
-        if (request.signal.aborted) return;
-        quota = { kind: 'error' };
+      } finally {
+        if (quotaRequest === request) quotaRequest = null;
+        syncSpinner();
+        draw();
       }
-      draw();
     };
 
     const handleKey = async (key: string): Promise<void> => {
@@ -324,10 +325,18 @@ export async function runInteractiveTui(service: AccountSwitcherService, io: Tui
       if (!interactive && key !== '\u001b' && !(mode.kind === 'idle' && key.toLowerCase() === 'q')) return;
       if (mode.kind !== 'idle') return handleModalKey(mode, key, actions, update, locale);
 
-      if (key === 'v' || key === 'V') return toggleQuota();
-      if (key === 'i' || key === 'I' || (key === '\u001b' && (details || quota.kind !== 'idle'))) {
-        details = key !== '\u001b' && !details;
+      if (key === '\u001b' && quotaRequest !== null && !details) {
         clearQuota();
+        syncSpinner();
+        draw();
+        return;
+      }
+      if (key === 'g' || key === 'G') {
+        if (!details) await refreshQuota();
+        return;
+      }
+      if (key === 'i' || key === 'I' || (key === '\u001b' && details)) {
+        details = key !== '\u001b' && !details;
         dismissToast();
         draw();
         return;
@@ -351,7 +360,6 @@ export async function runInteractiveTui(service: AccountSwitcherService, io: Tui
         return;
       }
       if (details) return;
-      if (quota.kind !== 'idle' && list.accounts.length === 0) return;
       if (key === '\r' || key === '\n') {
         clearQuota();
         if (list.accounts.length === 0) {

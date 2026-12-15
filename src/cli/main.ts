@@ -1,10 +1,9 @@
-import { readCodexQuota } from '../codex/quota.ts';
-import { APP_NAME, APP_VERSION, MACOS_KEYCHAIN_ENV } from '../core/constants.ts';
+import { APP_NAME, APP_VERSION } from '../core/constants.ts';
 import { createPlatformKeyring } from '../keyring/index.ts';
 import { runDoctor } from '../service/doctor.ts';
 import { resolveSavedAccount, resolveSwitchTarget } from '../service/guards.ts';
 import { createAccountSwitcherService } from '../service/switcher.ts';
-import type { CliLocale, CliRuntimeDeps, SwitchGuardPrompt } from '../types.ts';
+import type { CliLocale, CliRuntimeDeps, RefreshQuotaResult, SwitchGuardPrompt } from '../types.ts';
 import { parseCliArgs } from './args.ts';
 import { formatDiagnostic } from './diagnostics.ts';
 import {
@@ -24,8 +23,11 @@ import { formatProcessSummary, formatSwitchPhaseText, getTuiMessages, resolveCli
 import { detectTerminalLogoMode } from './logo.ts';
 import { createInlineSpinner, isReducedMotion } from './motion.ts';
 import { askYesNo } from './prompts.ts';
+import { formatQuotaDetailLine, formatQuotaReport } from './quota-format.ts';
 import { runInteractiveTui } from './tui.ts';
 import { GLYPH, danger, formatIdentity, formatSessionIdentity, muted, warning } from './ui-tokens.ts';
+
+const DEFAULT_REPORT_WIDTH = 80;
 
 function writeJson(stream: NodeJS.WritableStream, payload: unknown): void {
   stream.write(`${JSON.stringify(payload, null, 2)}\n`);
@@ -54,6 +56,7 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
     const c = getCliMessages(locale);
     color = shouldUseColor(parsed.noColor, isTTY, env);
     const reducedMotion = isReducedMotion(env, color);
+    const terminalWidth = (stdout as NodeJS.WriteStream).columns ?? DEFAULT_REPORT_WIDTH;
 
     if (parsed.command === 'help') {
       stdout.write(formatHelpText(locale));
@@ -98,7 +101,6 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
         color,
         env,
         locale,
-        readQuota: env[MACOS_KEYCHAIN_ENV]?.trim() ? undefined : readCodexQuota,
       });
     }
 
@@ -112,12 +114,38 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
       return 0;
     }
 
+    const refreshQuota = async (): Promise<RefreshQuotaResult> => {
+      const controller = new AbortController();
+      const onSigint = (): void => controller.abort();
+      process.once('SIGINT', onSigint);
+      const spinner = createInlineSpinner(stdout, { color, reducedMotion, isTTY: isTTY && !parsed.json });
+      spinner.update(c.spinnerFetchingQuota);
+      try {
+        return await service.refreshActiveQuota({ signal: controller.signal });
+      } finally {
+        spinner.stop();
+        process.removeListener('SIGINT', onSigint);
+      }
+    };
+
+    if (parsed.command === 'quota') {
+      const result = await refreshQuota();
+      if (parsed.json) writeJson(stdout, result);
+      else stdout.write(formatQuotaReport(result, color, Date.now(), locale, terminalWidth));
+      return 0;
+    }
+
     if (parsed.command === 'current') {
+      const refreshed = parsed.quota ? await refreshQuota() : null;
       const status = await service.getCurrentStatus();
       if (parsed.json) {
-        writeJson(stdout, status);
+        writeJson(stdout, refreshed !== null ? { ...status, quota: refreshed.quota } : status);
       } else {
         stdout.write(formatCurrentStatus(status, { color, locale }));
+        if (refreshed !== null && !refreshed.persisted) {
+          const detail = formatQuotaDetailLine(refreshed.quota, color, Date.now(), locale);
+          stdout.write(`  ${muted(c.labelQuota, color)}  ${detail}\n`);
+        }
       }
       return 0;
     }
@@ -205,14 +233,29 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
           },
         });
         spinner.stop();
+        let quotaError: string | null = null;
+        let refreshed: RefreshQuotaResult | null = null;
+        if (parsed.quota) {
+          refreshed = await refreshQuota().catch((err: unknown) => {
+            quotaError = formatDiagnostic(err, 'Quota refresh failed.', locale);
+            return null;
+          });
+        }
         if (parsed.json) {
           const jsonPayload = {
             ...result,
             runningProcesses: result.runningProcesses.map(({ pid, kind }) => ({ pid, kind })),
+            ...(parsed.quota ? { quota: refreshed?.quota ?? null } : {}),
           };
           writeJson(stdout, jsonPayload);
         } else {
           stdout.write(formatSwitchResult(result, { color, locale }));
+          if (refreshed !== null) {
+            const detail = formatQuotaDetailLine(refreshed.quota, color, Date.now(), locale);
+            stdout.write(`  ${muted(c.labelQuota, color)}  ${detail}\n`);
+          }
+          if (quotaError !== null)
+            stdout.write(`${warning(GLYPH.warn, color)} ${c.switchQuotaRefreshFailed(quotaError)}\n`);
         }
         return 0;
       } catch (err: unknown) {

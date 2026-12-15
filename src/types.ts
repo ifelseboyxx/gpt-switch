@@ -19,6 +19,17 @@ export interface DecodedCodexCredential {
   readonly payloadFingerprint: string;
 }
 
+export interface QuotaWindow {
+  readonly minutes: number;
+  readonly remainingPercent: number;
+  readonly resetsAtMs: number | null;
+}
+
+export interface AccountQuotaSnapshot {
+  readonly capturedAt: string;
+  readonly windows: readonly QuotaWindow[];
+}
+
 export interface AccountRecord {
   readonly id: string;
   readonly alias: string;
@@ -33,6 +44,7 @@ export interface AccountRecord {
   readonly savedAt: string;
   readonly updatedAt: string;
   readonly lastSwitchedAt: string | null;
+  readonly lastQuota?: AccountQuotaSnapshot | null;
 }
 
 export interface AccountIndex {
@@ -288,6 +300,19 @@ export interface SwitcherServiceDeps {
   readonly restartDaemon?: (
     processes: readonly RunningProcessInfo[],
   ) => Promise<{ restarted: boolean; reason?: string }>;
+  readonly readQuota?: (
+    credential: DecodedCodexCredential,
+    codexHome: string,
+    env: NodeJS.ProcessEnv,
+    signal: AbortSignal,
+  ) => Promise<readonly QuotaWindow[]>;
+}
+
+export interface RefreshQuotaResult {
+  readonly account: AccountRecord | null;
+  readonly email: string | null;
+  readonly quota: AccountQuotaSnapshot;
+  readonly persisted: boolean;
 }
 
 export interface ListAccountsResult {
@@ -311,6 +336,8 @@ export interface AccountSwitcherService {
   listAccounts(): Promise<ListAccountsResult>;
   detectRunningProcesses(): Promise<readonly RunningProcessInfo[]>;
   probeActiveCredential(): Promise<DecodedCodexCredential | null>;
+  canRefreshQuota(credential: DecodedCodexCredential | null): boolean;
+  refreshActiveQuota(options?: { readonly signal?: AbortSignal }): Promise<RefreshQuotaResult>;
   saveCurrentAccount(options?: SaveAccountOptions): Promise<SaveAccountResult>;
   switchAccount(query: string, options?: SwitchAccountOptions): Promise<SwitchAccountResult>;
   renameAccount(query: string, newAlias: string): Promise<RenameAccountResult>;
@@ -343,6 +370,7 @@ export type CliCommand =
   | 'rename'
   | 'remove'
   | 'logout'
+  | 'quota'
   | 'doctor'
   | 'help'
   | 'version';
@@ -357,6 +385,7 @@ export interface ParsedCliArgs {
   readonly discardUnsaved: boolean;
   readonly restartApp: boolean;
   readonly restartDaemon: boolean;
+  readonly quota: boolean;
   readonly noColor: boolean;
   readonly alias?: string;
   readonly lang?: CliLocale;
@@ -406,6 +435,7 @@ export type AccountIssue =
         | 'probe-cancelled'
         | 'running-cancelled'
         | 'unsaved-cancelled'
-        | 'index-failed';
+        | 'index-failed'
+        | 'quota-unavailable';
     }
   | { readonly code: 'rollback-failed'; readonly sessionChanged: boolean; readonly detail: string };

@@ -74,6 +74,8 @@ function chineseAccountMessage(error: AccountError): string {
       return '无法确认 Codex 是否正在运行，已取消操作。';
     case 'running-cancelled':
       return 'Codex 仍在运行，已取消操作。';
+    case 'quota-unavailable':
+      return '无法核实额度，请在新开的 Codex 中输入 /status。';
     case 'unsaved-cancelled':
       return `当前会话尚未保存，已取消操作。请先运行 ${APP_NAME} save。`;
   }

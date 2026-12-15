@@ -1,11 +1,12 @@
 export const APP_NAME = 'gpt-switch';
-export const APP_VERSION = '0.2.1';
+export const APP_VERSION = '0.3.0';
 
 export const CODEX_KEYRING_SERVICE = 'Codex Auth';
 export const VAULT_KEYRING_SERVICE = 'gpt-switch-vault';
 
 export const SWITCH_HOME_ENV = 'GPT_SWITCH_HOME';
 export const CODEX_HOME_ENV = 'CODEX_HOME';
+export const CODEX_BIN = 'codex';
 export const CODEX_STORE_ENV = 'GPT_SWITCH_CODEX_STORE';
 export const MACOS_KEYCHAIN_ENV = 'GPT_SWITCH_MACOS_KEYCHAIN';
 

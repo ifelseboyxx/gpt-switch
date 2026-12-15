@@ -1,12 +1,19 @@
 import { APP_NAME, APP_VERSION } from '../core/constants.ts';
 import { stripTerminalControlChars } from '../core/guards.ts';
-import type { AccountRecord, CliLocale, ListAccountsResult, RunningProcessInfo } from '../types.ts';
+import type {
+  AccountQuotaSnapshot,
+  AccountRecord,
+  CliLocale,
+  ListAccountsResult,
+  RunningProcessInfo,
+} from '../types.ts';
 import { getTuiMessages, type TuiMessages } from './i18n.ts';
 import { tuiLogoRows, type TerminalLogoMode } from './logo.ts';
+import { formatQuotaBadge, formatQuotaDetailLine } from './quota-format.ts';
 import { renderDrawer, renderFooter } from './tui-drawer.ts';
-import { quotaLines, type QuotaView } from './tui-quota.ts';
 import {
   GLYPH,
+  SPINNER_FRAMES,
   type IdentityDetailInput,
   accent,
   clipAnsiLine,
@@ -96,7 +103,9 @@ export interface TuiViewState {
   readonly suggestedSaveAlias: string | null;
   readonly nowMs?: number;
   readonly details?: boolean;
-  readonly quota?: QuotaView;
+  readonly quotaRefreshing?: boolean;
+  readonly canRefreshQuota?: boolean;
+  readonly liveQuota?: AccountQuotaSnapshot | null;
 }
 
 export interface TuiViewport {
@@ -127,8 +136,21 @@ function maskedIdentity(source: IdentityDetailInput, fallback: string): string {
   );
 }
 
+function renderQuotaLine({ state, color, t, locale }: TuiRenderContext): string | null {
+  const label = muted(t.labelQuota, color);
+  if (state.quotaRefreshing === true) {
+    const frame = state.reducedMotion
+      ? GLYPH.dot
+      : (SPINNER_FRAMES[state.spinnerFrame % SPINNER_FRAMES.length] ?? GLYPH.dot);
+    return `${label}${accent(frame, color)} ${muted(t.quotaRefreshing, color)}`;
+  }
+  const snapshot = state.list.status.matchedAccount?.lastQuota ?? state.liveQuota ?? null;
+  const detail = formatQuotaDetailLine(snapshot, color, state.nowMs ?? Date.now(), locale);
+  return detail.length > 0 ? `${label}${detail}` : null;
+}
+
 function renderActiveStrip(ctx: TuiRenderContext, available: number): string[] {
-  const { state, cols, color, t, locale } = ctx;
+  const { state, cols, color, t } = ctx;
   const { status } = state.list;
   const r = rail(color);
   const label = `${r}  ${muted(t.labelActive, color)}`;
@@ -148,9 +170,8 @@ function renderActiveStrip(ctx: TuiRenderContext, available: number): string[] {
 
   const lines = [`${label}${active}`];
   if (state.mode.kind !== 'idle' || state.details) return lines;
-  const quota = quotaLines(state.quota, locale, cols - 3, color);
-  if (quota.length + lines.length > available) return [...lines, `${r}  ${warning(t.resize, color)}`];
-  lines.push(...quota.map((line) => `${r}  ${line}`));
+  const quota = renderQuotaLine(ctx);
+  if (quota !== null && lines.length < available) lines.push(`${r}  ${quota}`);
   if (
     state.runningProcesses.some((p) => p.kind === 'codex-cli') &&
     state.list.accounts.length > 0 &&
@@ -175,7 +196,7 @@ function renderAccountRows(ctx: TuiRenderContext, focus: number, available: numb
   const r = rail(color);
   const lines: string[] = [];
   if (accounts.length === 0) {
-    if (state.mode.kind !== 'idle' || state.details || (state.quota && state.quota.kind !== 'idle')) return { lines };
+    if (state.mode.kind !== 'idle' || state.details) return { lines };
     const hint = status.signedIn ? t.emptySignedInSaveHint(state.suggestedSaveAlias ?? 'default') : t.emptySignIn;
     return { lines: wrapText(stripTerminalControlChars(hint), cols - 3).map((line) => `${r}  ${line}`) };
   }
@@ -186,11 +207,14 @@ function renderAccountRows(ctx: TuiRenderContext, focus: number, available: numb
   const showNumber = cols >= 60;
   const showIdentity = cols >= 44;
   const aliasMax = Math.min(20, Math.max(8, ...accounts.map((a) => visibleLength(a.alias))));
-  const reservedTail = showTime ? visibleLength(t.labelLastSwitch) + 2 : 0;
+  const compactQuota = cols < 96;
+  const badges = cols >= 60 ? accounts.map((a) => formatQuotaBadge(a.lastQuota, color, nowMs, compactQuota)) : [];
+  const quotaWidth = Math.max(0, ...badges.map((b) => visibleLength(b)));
+  const reservedTail = (showTime ? visibleLength(t.labelLastSwitch) + 2 : 0) + (quotaWidth > 0 ? quotaWidth + 2 : 0);
   const identityMax = Math.min(38, cols - aliasMax - reservedTail - (showNumber ? 10 : 8));
   const heading = showTime
     ? muted(
-        `${r}       ${padEndVisible(t.labelAccount, aliasMax)}  ${padEndVisible(t.labelLogin, identityMax)}  ${t.labelLastSwitch}`,
+        `${r}       ${padEndVisible(t.labelAccount, aliasMax)}  ${padEndVisible(t.labelLogin, identityMax)}  ${quotaWidth > 0 ? `${padEndVisible(t.labelQuota.trim(), quotaWidth)}  ` : ''}${t.labelLastSwitch}`,
         color,
       )
     : undefined;
@@ -219,6 +243,7 @@ function renderAccountRows(ctx: TuiRenderContext, focus: number, available: numb
       identityMax,
     );
     const idPart = showIdentity ? `  ${focused ? idPadded : muted(idPadded, color)}` : '';
+    const quotaPart = quotaWidth > 0 ? `  ${padEndVisible(badges[i] ?? '', quotaWidth)}` : '';
 
     let tailPart = '';
     if (justSettled) {
@@ -228,7 +253,7 @@ function renderAccountRows(ctx: TuiRenderContext, focus: number, available: numb
       tailPart = `  ${muted(rel, color)}`;
     }
 
-    lines.push(`${leftBar} ${pointer} ${numPrefix}${dot} ${aliasText}${idPart}${tailPart}`);
+    lines.push(`${leftBar} ${pointer} ${numPrefix}${dot} ${aliasText}${idPart}${quotaPart}${tailPart}`);
   }
 
   return { lines, heading };
@@ -256,8 +281,7 @@ export function layoutTuiFrame(state: TuiViewState, viewport: TuiViewport): TuiF
   const { rows } = viewport;
   const { mode, list } = state;
   const modal = mode.kind !== 'idle' || state.details;
-  const quotaOpen = state.quota !== undefined && state.quota.kind !== 'idle';
-  const required = footer.length + (modal ? drawer.length : quotaOpen ? 3 : 2);
+  const required = footer.length + (modal ? drawer.length : 2);
   if (viewport.columns < 36 || rows < 6 || required > rows) {
     return { lines: [clipAnsiLine(t.resize, viewport.columns)], interactive: false, showKittyLogo: false };
   }

@@ -121,15 +121,21 @@ void describe('TUI account selection, contextual actions, and responsive clippin
   });
 
   void it('keeps both quota windows and their owner visible before decoration in a small terminal', () => {
+    const base = makeBaseState({ runningProcesses: [{ pid: 1, kind: 'codex-cli', command: 'codex' }] });
+    const lastQuota = {
+      capturedAt: new Date().toISOString(),
+      windows: [
+        { minutes: 300, remainingPercent: 70, resetsAtMs: null },
+        { minutes: 10080, remainingPercent: 0, resetsAtMs: null },
+      ],
+    };
+    const work = { ...base.list.status.matchedAccount!, lastQuota };
     const state = makeBaseState({
-      runningProcesses: [{ pid: 1, kind: 'codex-cli', command: 'codex' }],
-      quota: {
-        kind: 'result',
-        checkedAt: Date.now(),
-        windows: [
-          { minutes: 300, remainingPercent: 70, resetsAtMs: null },
-          { minutes: 10080, remainingPercent: 0, resetsAtMs: null },
-        ],
+      runningProcesses: base.runningProcesses,
+      list: {
+        ...base.list,
+        accounts: [work, ...base.list.accounts.slice(1)],
+        status: { ...base.list.status, matchedAccount: work },
       },
     });
     const viewport = { columns: 36, rows: 7, color: false };
@@ -137,13 +143,15 @@ void describe('TUI account selection, contextual actions, and responsive clippin
     assert.ok(lines.length <= viewport.rows);
     const text = lines.join('\n');
     assert.match(text, /Active +● work/);
-    assert.match(text, /5h .*70%/);
-    assert.match(text, /Weekly .*0%/);
+    assert.match(text, /Quota +5h 70% · 7d 0%/);
     assert.match(text, /›.*ci/);
-    assert.doesNotMatch(text, /gpt-switch|\[d\]/);
-    const smaller = renderTuiFrame(state, { ...viewport, rows: 6 }).join('\n');
-    assert.match(smaller, /Enlarge terminal/);
-    assert.doesNotMatch(smaller, /70%/);
+    assert.doesNotMatch(text, /gpt-switch/);
+    const smaller = renderTuiFrame(state, { ...viewport, rows: 6 });
+    assert.ok(smaller.length <= 6);
+    assert.match(smaller.join('\n'), /Active +● work\n.*Quota +5h 70%/);
+
+    const wide = renderTuiFrame(state, { columns: 100, rows: 24, color: false }).join('\n');
+    assert.match(wide, /● work[^\n]*5h 70% · 7d 0%/);
   });
 
   void it('shows inline validation errors with the current alias input', () => {

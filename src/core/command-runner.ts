@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
+import path from 'node:path';
 
 import type { CommandResult, CommandRunOptions, CommandRunner } from '../types.ts';
 import { COMMAND_TERMINATION_GRACE_MS, KEYRING_COMMAND_TIMEOUT_MS, MAX_COMMAND_OUTPUT_BYTES } from './constants.ts';
+import { resolveTrustedCommand } from './executable.ts';
 
 type TerminationReason = 'aborted' | 'timed-out' | 'output-overflow';
 
@@ -14,12 +16,19 @@ export const defaultCommandRunner: CommandRunner = (
   if (options.signal?.aborted) {
     return Promise.reject(new Error(`Command aborted: ${command}`));
   }
+  const env = options.env ?? process.env;
+  const executable = path.isAbsolute(command) ? command : resolveTrustedCommand(command, env, process.platform);
+  if (executable === null) {
+    const notFound: NodeJS.ErrnoException = new Error(`Command not found in trusted locations: ${command}`);
+    notFound.code = 'ENOENT';
+    return Promise.reject(notFound);
+  }
 
   return new Promise((resolve, reject) => {
-    const child = spawn(command, [...args], {
+    const child = spawn(executable, [...args], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      env: options.env ?? process.env,
+      env,
       ...(options.windowsVerbatimArguments === true ? { windowsVerbatimArguments: true } : {}),
     });
 

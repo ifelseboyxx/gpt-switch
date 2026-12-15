@@ -5,18 +5,14 @@ import { isCodexStoreMode } from '../core/codex-config.ts';
 import {
   APP_NAME,
   APP_VERSION,
+  CODEX_BIN,
   CODEX_STORE_ENV,
   MACOS_KEYCHAIN_ENV,
   MAX_COMMAND_OUTPUT_BYTES,
 } from '../core/constants.ts';
+import { resolveTrustedCommand } from '../core/executable.ts';
 import { isRecord, nonEmptyStr, normalizeEmail } from '../core/guards.ts';
-import type { DecodedCodexCredential } from '../types.ts';
-
-export interface QuotaWindow {
-  readonly minutes: number;
-  readonly remainingPercent: number;
-  readonly resetsAtMs: number | null;
-}
+import type { DecodedCodexCredential, QuotaWindow } from '../types.ts';
 
 const QUOTA_TIMEOUT_MS = 15_000;
 const MAX_DATE_MS = 8_640_000_000_000_000;
@@ -28,10 +24,13 @@ const REQUESTS = {
 
 type RequestMethod = keyof typeof REQUESTS;
 
+// Codex cannot honor gpt-switch's disposable keychain override, so quota is unavailable under it.
 export function canQueryQuota(
   credential: DecodedCodexCredential | null,
+  env: NodeJS.ProcessEnv,
 ): credential is DecodedCodexCredential & { readonly accountId: string } {
   return (
+    nonEmptyStr(env[MACOS_KEYCHAIN_ENV]) === undefined &&
     credential?.kind === 'chatgpt' &&
     credential.accountId !== null &&
     (credential.userId !== null || credential.email !== null)
@@ -100,9 +99,7 @@ export async function readCodexQuota(
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
 ): Promise<readonly QuotaWindow[]> {
-  // Codex cannot honor gpt-switch's disposable keychain override.
-  if (signal.aborted || !canQueryQuota(credential) || nonEmptyStr(env[MACOS_KEYCHAIN_ENV]) !== undefined)
-    throw unavailable();
+  if (signal.aborted || !canQueryQuota(credential, env)) throw unavailable();
   const args = ['app-server', '--listen', 'stdio://'];
   const override = nonEmptyStr(env[CODEX_STORE_ENV])?.toLowerCase();
   if (override !== undefined) {
@@ -110,9 +107,12 @@ export async function readCodexQuota(
     args.push('-c', `cli_auth_credentials_store="${override}"`);
   }
   const { accountId } = credential;
-  const child = spawn('codex', args, {
+  const childEnv = codexEnvironment(env, codexHome);
+  const codexBin = resolveTrustedCommand(CODEX_BIN, childEnv, process.platform);
+  if (codexBin === null) throw unavailable();
+  const child = spawn(codexBin, args, {
     cwd: codexHome,
-    env: codexEnvironment(env, codexHome),
+    env: childEnv,
     stdio: ['pipe', 'pipe', 'ignore'],
     windowsHide: true,
   });

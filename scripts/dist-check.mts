@@ -13,6 +13,7 @@ import { isMainEntry } from '../src/core/fs-utils.ts';
 import { runBuild } from './build.mts';
 import { EXECUTABLE_REPO_PATHS, EXPECTED_DIST_FILES } from './lib/dist-manifest.mts';
 import { checkHomebrewFormula, FORMULA_POSIX_PATH } from './sync-formula.mts';
+import { validateRuntimeBundle } from './validate-security.mts';
 
 export { EXECUTABLE_REPO_PATHS, EXPECTED_DIST_FILES };
 
@@ -164,6 +165,16 @@ function checkGitTrackedClean(rootDir: string): string[] {
   return [];
 }
 
+function checkDistRuntimeSecurity(rootDir: string): string[] {
+  return EXPECTED_DIST_FILES.filter((rel) => rel.endsWith('.mjs'))
+    .filter((rel) => existsSync(path.join(rootDir, 'dist', rel)))
+    .flatMap((rel) =>
+      validateRuntimeBundle(`dist/${rel}`, readFileSync(path.join(rootDir, 'dist', rel), 'utf8')).map(
+        (issue) => `${issue.file}: ${issue.reason}`,
+      ),
+    );
+}
+
 function checkVersionParity(rootDir: string): string[] {
   const pkgPath = path.join(rootDir, 'package.json');
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
@@ -186,6 +197,7 @@ export async function runDistCheck(
     return [
       ...checkVersionParity(rootDir),
       ...compareDistTrees(path.join(rootDir, 'dist'), freshDist),
+      ...checkDistRuntimeSecurity(rootDir),
       ...verifyDistDeclarations(freshDist),
       ...checkExecutableBits(rootDir),
       ...checkHomebrewFormula(rootDir),

@@ -1,0 +1,236 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Pre-release quality, dist, and formula gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      verified_commit: ${{ steps.verify_commit.outputs.sha }}
+      is_prerelease: ${{ steps.verify_tag.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: pnpm
+      - name: Verify tag format, package.json version parity, and CHANGELOG section
+        id: verify_tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: echo "is_prerelease=$(node scripts/release-meta.mts gate "$RELEASE_TAG")" >> "$GITHUB_OUTPUT"
+      - name: Verify release commit and stable tag reachability from main
+        id: verify_commit
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_COMMIT="$(git rev-parse 'HEAD^{commit}')"
+          echo "sha=${TAG_COMMIT}" >> "$GITHUB_OUTPUT"
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            echo "Prerelease tag ${RELEASE_TAG} (${TAG_COMMIT}): skipping main ancestry requirement."
+            exit 0
+          fi
+          git fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" refs/remotes/origin/main; then
+            echo "Stable release tag ${RELEASE_TAG} (${TAG_COMMIT}) is not reachable from origin/main." >&2
+            exit 1
+          fi
+      - run: pnpm install --frozen-lockfile
+      - name: Check tracked dist freshness, declarations, modes, and Formula parity
+        run: pnpm dist:check --git-clean
+      - name: Run full verification suite
+        run: pnpm verify --skip-build
+
+  publish-github-release:
+    name: Publish GitHub Release and assets
+    needs: [gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      is_latest: ${{ steps.publish_release.outputs.is_latest }}
+    concurrency:
+      group: release-publish-latest
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.verified_commit }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Stage release artifacts and verify Formula SHA-256 parity
+        id: stage
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/prepare-release.mts
+          ASSET_DIR="release/${RELEASE_TAG}"
+          ASSET_SHA="$(awk '$2 == "gpt-switch.mjs" {print $1}' "${ASSET_DIR}/SHA256SUMS.txt")"
+          if ! grep -Fq "sha256 \"${ASSET_SHA}\"" Formula/gpt-switch.rb; then
+            echo "Formula/gpt-switch.rb SHA-256 does not match staged gpt-switch.mjs (${ASSET_SHA})." >&2
+            exit 1
+          fi
+          (cd "$ASSET_DIR" && sha256sum -c SHA256SUMS.txt)
+          echo "dir=${ASSET_DIR}" >> "$GITHUB_OUTPUT"
+      - name: Create or update GitHub Release
+        id: publish_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          VERIFIED_COMMIT: ${{ needs.gate.outputs.verified_commit }}
+          ASSET_DIR: ${{ steps.stage.outputs.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$(mktemp)"
+          API_OUT="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE" "$API_OUT"' EXIT
+
+          # The remote tag must still point at the gate-verified commit before anything is published.
+          META="$(node scripts/release-meta.mts verify-ref "$RELEASE_TAG" "$VERIFIED_COMMIT")"
+          IFS='|' read -r IS_PRERELEASE IS_LATEST <<< "$META"
+          echo "is_latest=${IS_LATEST}" >> "$GITHUB_OUTPUT"
+
+          node scripts/release-meta.mts notes "$RELEASE_TAG" "$NOTES_FILE"
+          ASSETS=("${ASSET_DIR}/gpt-switch.mjs" "${ASSET_DIR}/gpt-switch-${RELEASE_TAG#v}.tgz" "${ASSET_DIR}/SHA256SUMS.txt")
+
+          set +e
+          gh api -i "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" >"$API_OUT" 2>&1
+          API_RC=$?
+          set -e
+          HTTP_STATUS="$(awk 'toupper($1) ~ /^HTTP\// { code=$2 } END { print code }' "$API_OUT")"
+
+          if [ "$API_RC" -eq 0 ] && [ "$HTTP_STATUS" = "200" ]; then
+            gh release edit "$RELEASE_TAG" \
+              --title "$RELEASE_TAG" \
+              --notes-file "$NOTES_FILE" \
+              --prerelease="$IS_PRERELEASE" \
+              --latest="$IS_LATEST"
+            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
+          elif [ "$HTTP_STATUS" = "404" ]; then
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+              --verify-tag \
+              --title "$RELEASE_TAG" \
+              --notes-file "$NOTES_FILE" \
+              --prerelease="$IS_PRERELEASE" \
+              --latest="$IS_LATEST"
+          else
+            echo "Unexpected GitHub API response checking release ${RELEASE_TAG} (exit=${API_RC}, http=${HTTP_STATUS:-none}):" >&2
+            cat "$API_OUT" >&2
+            exit 1
+          fi
+
+  sync-homebrew-tap:
+    name: Sync Homebrew tap (when HOMEBREW_TAP_TOKEN is configured)
+    needs: [gate, publish-github-release]
+    if: needs.gate.outputs.is_prerelease != 'true' && needs.publish-github-release.outputs.is_latest == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: release-sync-homebrew-tap
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Check HOMEBREW_TAP_TOKEN availability
+        id: tap_token
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        shell: bash
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "HOMEBREW_TAP_TOKEN not configured; skipping Homebrew tap sync."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.tap_token.outputs.configured == 'true'
+        with:
+          ref: ${{ needs.gate.outputs.verified_commit }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.tap_token.outputs.configured == 'true'
+        with:
+          repository: ifelseboyxx/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.tap_token.outputs.configured == 'true'
+        with:
+          node-version: '22'
+      - name: Sync Formula/gpt-switch.rb to ifelseboyxx/homebrew-tap
+        if: steps.tap_token.outputs.configured == 'true'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/sync-homebrew-tap.mts --tap-dir homebrew-tap
+          cd homebrew-tap
+          if git diff --quiet -- Formula/gpt-switch.rb && [ -z "$(git ls-files --others --exclude-standard -- Formula/gpt-switch.rb)" ]; then
+            echo "Homebrew tap already has gpt-switch ${RELEASE_TAG}."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Formula/gpt-switch.rb
+          git commit -m "gpt-switch ${RELEASE_TAG}"
+          git push origin HEAD
+
+  publish-npm:
+    name: Publish to npm (when NPM_TOKEN is configured)
+    needs: [gate, publish-github-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.verified_commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Publish npm package if token is present
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          IS_PRERELEASE: ${{ needs.gate.outputs.is_prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "NPM_TOKEN not configured; skipping npm publish."
+            exit 0
+          fi
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            npm publish --provenance --access public --tag next
+          else
+            npm publish --provenance --access public
+          fi
