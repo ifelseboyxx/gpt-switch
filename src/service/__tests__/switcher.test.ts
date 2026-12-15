@@ -145,12 +145,18 @@ void describe('AccountSwitcherService', () => {
       assert.equal((await h.service.switchAccount('bob-main')).changed, false);
 
       // Keyring mode writes compact JSON to keyring and cleans fallback auth.json.
-      const krStore = createCodexActiveStore({ codexHome: h.codexHome, mode: 'keyring', keyring: h.keyring });
+      const krStore = createCodexActiveStore({
+        codexHome: h.codexHome,
+        mode: 'keyring',
+        keyring: h.keyring,
+        platform: 'darwin',
+      });
       const krSvc = createAccountSwitcherService({
         keyring: h.keyring,
         activeStore: krStore,
         codexHome: h.codexHome,
         switchHome: h.switchHome,
+        platform: 'darwin',
         detectProcesses: () => Promise.resolve([]),
       });
       const swKr = await krSvc.switchAccount('alice');
@@ -161,12 +167,18 @@ void describe('AccountSwitcherService', () => {
       // Auto mode: pretty-printed auth.json matches compact vault backup without false drift or backup-stale.
       await h.keyring.delete(CODEX_KEYRING_SERVICE, computeCodexKeyringAccount(h.codexHome));
       fs.writeFileSync(resolveCodexAuthPath(h.codexHome), alicePretty, 'utf8');
-      const autoStore = createCodexActiveStore({ codexHome: h.codexHome, mode: 'auto', keyring: h.keyring });
+      const autoStore = createCodexActiveStore({
+        codexHome: h.codexHome,
+        mode: 'auto',
+        keyring: h.keyring,
+        platform: 'darwin',
+      });
       const autoSvc = createAccountSwitcherService({
         keyring: h.keyring,
         activeStore: autoStore,
         codexHome: h.codexHome,
         switchHome: h.switchHome,
+        platform: 'darwin',
         detectProcesses: () => Promise.resolve([]),
       });
       const autoStatus = await autoSvc.getCurrentStatus();

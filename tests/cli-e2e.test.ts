@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_CLI = path.join(ROOT_DIR, 'dist', 'cli.mjs');
@@ -112,7 +112,7 @@ void describe('dist/cli.mjs and dist/index.mjs end-to-end', () => {
   });
 
   void it('imports dist/index.mjs cleanly as a zero-dependency library', async () => {
-    const api = (await import(DIST_INDEX)) as Record<string, unknown>;
+    const api = (await import(pathToFileURL(DIST_INDEX).href)) as Record<string, unknown>;
     assert.equal(api.APP_NAME, 'gpt-switch');
     assert.equal(api.APP_VERSION, '0.3.0');
     assert.equal(typeof api.createMemoryKeyring, 'function');
