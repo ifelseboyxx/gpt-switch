@@ -13,7 +13,7 @@
 ![OS Keyring](https://img.shields.io/badge/vault-OS%20Keyring-34D399)
 ![Platform: macOS · Linux · Windows](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-lightgrey.svg)
 
-[安装](#安装) · [快速上手](#快速上手) · [命令一览](#命令一览) · [本地自测](#本地自测) · [English](README.md)
+[安装](#安装) · [更新](#更新) · [快速上手](#快速上手) · [命令一览](#命令一览) · [本地自测](#本地自测) · [English](README.md)
 
 <img src="assets/preview.zh-CN.png" width="100%" alt="gpt-switch 交互界面，当前账号为 work，光标选中 personal，展示 work 的模拟额度与重置时间，以及两个账号已保存的额度">
 <br>
@@ -83,6 +83,30 @@ irm https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/instal
 npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.4.0/gpt-switch-0.4.0.tgz
 pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.4.0/gpt-switch-0.4.0.tgz
 ```
+
+### 更新
+
+按你当初的安装方式执行对应命令，完成后用 `gpt-switch --version` 确认版本：
+
+- **Homebrew（macOS 与 Linux）**
+
+  ```sh
+  brew update && brew upgrade ifelseboyxx/tap/gpt-switch
+  ```
+
+- **Shell 安装脚本（macOS 与 Linux）**：重新执行安装命令即可校验 `SHA256SUMS.txt` 并覆盖更新为最新正式版（指定版本可加 `-s -- --version vX.Y.Z`）：
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/install.sh | sh
+  ```
+
+- **PowerShell 安装脚本（Windows）**：重新执行安装命令即可校验并覆盖更新 `cli.mjs` 为最新正式版：
+
+  ```powershell
+  irm https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/install.ps1 | iex
+  ```
+
+- **npm 或 pnpm 全局安装**：使用 GitHub Releases 中目标版本的 `.tgz` 链接重新执行 `npm install -g` 或 `pnpm add -g`。
 
 ## 快速上手
 

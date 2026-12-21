@@ -13,7 +13,7 @@ Keep one <code>$CODEX_HOME</code> for work and personal accounts. Your OS keyrin
 ![OS Keyring](https://img.shields.io/badge/vault-OS%20Keyring-34D399)
 ![Platform: macOS · Linux · Windows](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-lightgrey.svg)
 
-[Install](#install) · [Quick start](#quick-start) · [Commands](#commands) · [Local demo](#try-the-cli-locally) · [简体中文](README.zh-CN.md)
+[Install](#install) · [Upgrade](#upgrade) · [Quick start](#quick-start) · [Commands](#commands) · [Local demo](#try-the-cli-locally) · [简体中文](README.zh-CN.md)
 
 <img src="assets/preview.png" width="100%" alt="gpt-switch with work active, personal selected, sample quota and reset times for work, and saved quota for both accounts">
 <br>
@@ -83,6 +83,30 @@ Choose one command to install the package from the GitHub release.
 npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.4.0/gpt-switch-0.4.0.tgz
 pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.4.0/gpt-switch-0.4.0.tgz
 ```
+
+### Upgrade
+
+Use the command matching how you installed `gpt-switch`, then verify with `gpt-switch --version`:
+
+- **Homebrew (macOS and Linux)**
+
+  ```sh
+  brew update && brew upgrade ifelseboyxx/tap/gpt-switch
+  ```
+
+- **Shell installer (macOS and Linux)** — re-run to replace the binary with the latest SHA-256 verified release (or pass `-s -- --version vX.Y.Z`):
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/install.sh | sh
+  ```
+
+- **PowerShell installer (Windows)** — re-run to replace `cli.mjs` with the latest SHA-256 verified release:
+
+  ```powershell
+  irm https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/install.ps1 | iex
+  ```
+
+- **npm or pnpm** — re-run `npm install -g` or `pnpm add -g` with the target release `.tgz` URL from GitHub Releases.
 
 ## Quick start
 
