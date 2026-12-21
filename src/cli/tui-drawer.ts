@@ -1,7 +1,7 @@
 import { APP_NAME } from '../core/constants.ts';
 import { stripTerminalControlChars } from '../core/guards.ts';
-import { DAEMON_RESTART_COMMAND, formatProcessSummary } from './i18n.ts';
-import { hasOnlyDaemon } from './tui-actions.ts';
+import { analyzeRunningProcesses, hasOnlyDaemon } from '../process/policy.ts';
+import { DAEMON_RESTART_COMMAND, formatProcessDetails } from './i18n.ts';
 import type { TuiRenderContext, TuiToast } from './tui-view.ts';
 import {
   GLYPH,
@@ -29,7 +29,6 @@ function renderToast(toast: TuiToast, color: boolean, width: number): string[] {
   const paint = { ok: success, warn: warning, err: danger, info: accent }[toast.tone];
   const glyph = { ok: GLYPH.ok, warn: GLYPH.warn, err: GLYPH.fail, info: GLYPH.dot }[toast.tone];
   const badge = toast.settled ? muted(GLYPH.dot, color) : paint(glyph, color);
-  // Keep the command and subcommand on one line so the recovery step can be copied.
   const text = stripTerminalControlChars(toast.text)
     .replaceAll(DAEMON_RESTART_COMMAND, DAEMON_RESTART_COMMAND.replaceAll(' ', '\u00a0'))
     .replaceAll(`${APP_NAME} `, `${APP_NAME}\u00a0`);
@@ -105,12 +104,24 @@ function drawerContent(ctx: TuiRenderContext): string[] {
   }
   if (mode.kind === 'confirm-switch-unsaved') {
     lines.push(...wrap(t.confirmUnsavedTitle).map((line) => warning(line, color)));
+  } else if (mode.kind === 'confirm-add-running') {
+    if (mode.probeFailed === true) {
+      lines.push(...wrap(t.processProbeUnknown).map((line) => warning(line, color)));
+    } else {
+      const details = formatProcessDetails(mode.processes, t, false);
+      lines.push(...wrap(t.confirmRunningDetails(details)).map((line) => warning(line, color)));
+    }
+    lines.push(...wrap(t.confirmAddRunningHint).map((line) => warning(line, color)));
   } else {
-    const proc = formatProcessSummary(mode.processes, t, mode.probeFailed);
-    const title = mode.probeFailed === true ? proc : t.confirmRunningTitle(proc);
-    const hint = mode.kind === 'confirm-add-running' ? t.confirmAddRunningHint : t.confirmRunningHint;
-    const separator = ctx.locale === 'zh' ? '' : ' ';
-    lines.push(...wrap(`${title}${separator}${hint}`).map((line) => warning(line, color)));
+    const guard = analyzeRunningProcesses(mode.processes, mode.probeFailed === true);
+    if (guard.kind === 'probe-failed') {
+      lines.push(...wrap(t.confirmProbeFailedHint).map((line) => warning(line, color)));
+    } else {
+      const details = formatProcessDetails(mode.processes, t, false);
+      lines.push(...wrap(t.confirmRunningDetails(details)).map((line) => warning(line, color)));
+      const hint = guard.kind === 'restartable-only' ? t.confirmRestartableHint : t.confirmBlockedHint;
+      lines.push(...wrap(hint).map((line) => warning(line, color)));
+    }
   }
   return lines;
 }
@@ -165,15 +176,15 @@ function footerHints(ctx: TuiRenderContext): string[] {
     case 'confirm-switch-unsaved':
       return [t.footerUnsaved(mode.suggestedAlias)];
     case 'confirm-switch-running': {
-      const hasApp = mode.processes.some((p) => p.kind === 'codex-app');
-      const hasDaemon = mode.processes.some((p) => p.kind === 'codex-daemon');
-      if (hasApp && hasDaemon) return [t.footerRunningAppAndDaemon, t.footerSwitchOnly];
-      if (hasApp) return [t.footerRunningApp, t.footerSwitchOnly];
-      if (hasDaemon) return [t.footerRunningDaemon, t.footerSwitchOnly];
-      return [t.footerRunningCli];
+      const guard = analyzeRunningProcesses(mode.processes, mode.probeFailed === true);
+      if (guard.kind === 'restartable-only') {
+        const primary = guard.hasApp && guard.hasDaemon ? t.footerCloseAppAndDaemon : t.footerCloseApp;
+        return [primary, t.footerRecheckR, t.footerForceSwitch, t.footerCancel];
+      }
+      return [t.footerRecheckEnter, t.footerForceSwitch, t.footerCancel];
     }
     case 'confirm-add-running':
-      return [t.footerAddRunning];
+      return [t.footerRecheckEnter, t.footerForceAdd, t.footerCancel];
     case 'guided-add':
       return [t.footerGuidedCancel(mode.previousLabel)];
     case 'working':

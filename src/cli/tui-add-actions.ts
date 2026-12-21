@@ -1,3 +1,4 @@
+import { analyzeRunningProcesses, hasOnlyDaemon } from '../process/policy.ts';
 import { chooseDefaultAlias, isSameCredential } from '../service/guards.ts';
 import type { PreparedAddSession } from '../types.ts';
 import { formatDiagnostic } from './diagnostics.ts';
@@ -137,10 +138,14 @@ export function createGuidedAddController(
       mode.kind === 'confirm-add-running'
         ? mode.expectedActiveFingerprint
         : (ctx.getList().status.credential?.payloadFingerprint ?? null);
+    let manageDaemon = false;
     if (opts.force !== true) {
       const probe = await probeProcessesForAction();
       if (probe.cancelled) return;
-      if (probe.probeFailed || probe.processes.length > 0) {
+      const guard = analyzeRunningProcesses(probe.processes, probe.probeFailed);
+      if (guard.kind === 'daemon-only') {
+        manageDaemon = true;
+      } else if (guard.kind !== 'clear') {
         ctx.setMode({
           kind: 'confirm-add-running',
           expectedActiveFingerprint,
@@ -169,6 +174,22 @@ export function createGuidedAddController(
           force: opts.force === true,
           autoSaveUnsaved: true,
           expectedActiveFingerprint,
+          ...(manageDaemon
+            ? {
+                restartDaemon: true,
+                ignoreMissingRestartTargets: true,
+                confirmProceed: (prompt) =>
+                  Promise.resolve(
+                    prompt.reason === 'running-processes' &&
+                      prompt.processes !== undefined &&
+                      hasOnlyDaemon(prompt.processes),
+                  ),
+                onPhase: (phase, detail) => {
+                  ctx.setMode({ kind: 'working', label: t.switchPhase(phase, detail) });
+                  ctx.draw();
+                },
+              }
+            : {}),
         });
         if (isAborted()) {
           await restoreLogin(prepared);

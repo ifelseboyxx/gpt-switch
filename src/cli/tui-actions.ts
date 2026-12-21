@@ -1,3 +1,4 @@
+import { analyzeRunningProcesses, hasOnlyDaemon } from '../process/policy.ts';
 import type {
   AccountRecord,
   AccountSwitcherService,
@@ -41,10 +42,17 @@ export interface TuiActions {
     target: AccountRecord,
     opts: Pick<
       SwitchAccountOptions,
-      'force' | 'confirmProceed' | 'autoSaveUnsaved' | 'restartApp' | 'restartDaemon' | 'expectedActiveFingerprint'
+      | 'force'
+      | 'confirmProceed'
+      | 'autoSaveUnsaved'
+      | 'restartApp'
+      | 'restartDaemon'
+      | 'ignoreMissingRestartTargets'
+      | 'expectedActiveFingerprint'
     >,
   ): Promise<void>;
   startSwitchFlow(target: AccountRecord): Promise<void>;
+  recheckSwitchRunning(mode: Extract<TuiMode, { kind: 'confirm-switch-running' }>): Promise<void>;
   confirmSwitchUnsaved(target: AccountRecord, opts: UnsavedDecision): Promise<void>;
   openSaveInput(): Promise<void>;
   startGuidedAdd(opts?: { readonly force?: boolean }): Promise<void>;
@@ -62,10 +70,6 @@ export interface ProcessProbeOutcome {
   readonly cancelled: boolean;
   readonly processes: readonly RunningProcessInfo[];
   readonly probeFailed: boolean;
-}
-
-export function hasOnlyDaemon(processes: readonly RunningProcessInfo[]): boolean {
-  return processes.length > 0 && processes.every((p) => p.kind === 'codex-daemon');
 }
 
 export function createTuiActions(ctx: TuiSessionContext): TuiActions {
@@ -181,10 +185,16 @@ export function createTuiActions(ctx: TuiSessionContext): TuiActions {
   const proceedSwitchAfterUnsavedCheck = async (target: AccountRecord, opts: UnsavedDecision): Promise<void> => {
     const probe = await probeProcessesForAction();
     if (probe.cancelled) return;
-    if (hasOnlyDaemon(probe.processes)) {
+    const guard = analyzeRunningProcesses(probe.processes, probe.probeFailed);
+    if (guard.kind === 'clear') {
+      await executeSwitch(target, opts);
+      return;
+    }
+    if (guard.kind === 'daemon-only') {
       await executeSwitch(target, {
         ...opts,
         restartDaemon: true,
+        ignoreMissingRestartTargets: true,
         confirmProceed: (prompt) =>
           Promise.resolve(
             prompt.reason === 'running-processes' && prompt.processes !== undefined && hasOnlyDaemon(prompt.processes),
@@ -192,19 +202,21 @@ export function createTuiActions(ctx: TuiSessionContext): TuiActions {
       });
       return;
     }
-    if (probe.probeFailed || probe.processes.length > 0) {
-      ctx.setMode({
-        kind: 'confirm-switch-running',
-        target,
-        processes: probe.processes,
-        ...opts,
-        probeFailed: probe.probeFailed,
-      });
-      ctx.draw();
-      return;
-    }
+    ctx.setMode({
+      kind: 'confirm-switch-running',
+      target,
+      processes: probe.processes,
+      ...opts,
+      probeFailed: probe.probeFailed,
+    });
+    ctx.draw();
+  };
 
-    await executeSwitch(target, opts);
+  const recheckSwitchRunning: TuiActions['recheckSwitchRunning'] = async (mode) => {
+    await proceedSwitchAfterUnsavedCheck(mode.target, {
+      autoSaveUnsaved: mode.autoSaveUnsaved,
+      expectedActiveFingerprint: mode.expectedActiveFingerprint,
+    });
   };
 
   const startSwitchFlow = async (target: AccountRecord): Promise<void> => {
@@ -378,6 +390,7 @@ export function createTuiActions(ctx: TuiSessionContext): TuiActions {
   return {
     executeSwitch,
     startSwitchFlow,
+    recheckSwitchRunning,
     confirmSwitchUnsaved: proceedSwitchAfterUnsavedCheck,
     openSaveInput,
     startGuidedAdd: guidedAdd.startGuidedAdd,

@@ -49,7 +49,10 @@ export interface CliMessages {
   readonly doctorHealthy: string;
   readonly doctorIssues: string;
   readonly runningSessions: (label: string) => string;
+  readonly runningManagedOnly: (details: string, managed: string) => string;
+  readonly runningManagedMixed: (details: string, managed: string, unmanaged: string) => string;
   readonly promptContinueAnyway: string;
+  readonly promptStopAndSwitch: string;
   readonly errMissingTargetUse: string;
   readonly errUsageRename: string;
   readonly errUsageRemove: string;
@@ -94,8 +97,8 @@ const EN_FLAG_ROWS: readonly (readonly [string, string])[] = [
   ['-a, --alias <name>', 'Alias for save/add'],
   ['-f, --force', 'Bypass running-process guard (or remove prompt)'],
   ['    --discard-unsaved', 'Allow switching/logging out without saving an unsaved session'],
-  ['    --restart-app', 'Gracefully restart Codex desktop app after switching'],
-  ['    --restart-daemon', 'Restart Codex managed app-server daemon after switching'],
+  ['    --restart-app', 'Stop Codex desktop app before switching and relaunch after'],
+  ['    --restart-daemon', 'Stop Codex managed daemon before switching and start after'],
   ['    --quota', 'Refresh live active-account quota online via Codex (current/use)'],
   ['    --json', 'Emit machine-readable JSON (never includes secrets)'],
   ['    --no-color', 'Disable ANSI colors and animations'],
@@ -123,8 +126,8 @@ const ZH_FLAG_ROWS: readonly (readonly [string, string])[] = [
   ['-a, --alias <名称>', '为 save/add 指定别名'],
   ['-f, --force', '忽略运行中进程提醒（或跳过 remove 交互确认）'],
   ['    --discard-unsaved', '允许在当前会话未保存时直接切换或登出'],
-  ['    --restart-app', '切换后优雅重启 Codex 桌面端'],
-  ['    --restart-daemon', '切换后重启 Codex 后台 app-server daemon'],
+  ['    --restart-app', '切换前关闭 Codex 桌面端并在切换后重新打开'],
+  ['    --restart-daemon', '切换前停止 Codex 后台 daemon 并在切换后重新启动'],
   ['    --quota', '在 current/use 时由 Codex 联网刷新实时额度'],
   ['    --json', '输出结构化 JSON（永不含原始 Token 或 API Key）'],
   ['    --no-color', '关闭 ANSI 颜色与动效'],
@@ -185,8 +188,14 @@ const EN_CLI: CliMessages = {
   doctorSubtitle: `Offline ${GLYPH.dot} OS Keyring Vault Security Audit`,
   doctorHealthy: 'Status: healthy',
   doctorIssues: 'Status: issues detected',
-  runningSessions: (label) => `Running: ${label}. Existing sessions keep their login until restarted.`,
+  runningSessions: (label) =>
+    `Running: ${label}. Switching now may leave concurrent accounts active or overwrite the new login on token refresh.`,
+  runningManagedOnly: (details, managed) =>
+    `Running: ${details}. Continuing will stop ${managed} before switching and restart it after.`,
+  runningManagedMixed: (details, managed, unmanaged) =>
+    `Running: ${details}. Continuing will stop ${managed}, but will not close ${unmanaged}; those sessions may overwrite the new login on token refresh.`,
   promptContinueAnyway: 'Continue anyway?',
+  promptStopAndSwitch: 'Stop and switch?',
   errMissingTargetUse: `Missing target account. Usage: ${APP_NAME} use <alias|email|id|->`,
   errUsageRename: `Usage: ${APP_NAME} rename <target> <new-alias>`,
   errUsageRemove: `Usage: ${APP_NAME} remove <alias|email|id>`,
@@ -265,8 +274,12 @@ const ZH_CLI: CliMessages = {
   doctorSubtitle: `离线检查 ${GLYPH.dot} 系统钥匙串 Vault 安全体检`,
   doctorHealthy: '状态: 健康',
   doctorIssues: '状态: 发现异常',
-  runningSessions: (label) => `${label} 正在运行。已有会话在重启前仍使用原账号。`,
+  runningSessions: (label) => `正在运行: ${label}。此时切换可能导致多号并行，或原会话刷新令牌时覆盖新登录。`,
+  runningManagedOnly: (details, managed) => `正在运行: ${details}。继续执行将先关闭 ${managed}，切换后再重新启动。`,
+  runningManagedMixed: (details, managed, unmanaged) =>
+    `正在运行: ${details}。继续执行将先关闭 ${managed}，但不会关闭 ${unmanaged}；这些会话刷新令牌时仍可能覆盖新登录。`,
   promptContinueAnyway: '仍要继续吗？',
+  promptStopAndSwitch: '确认先关闭再切换吗？',
   errMissingTargetUse: `缺少目标账号。用法: ${APP_NAME} use <别名|邮箱|ID|->`,
   errUsageRename: `用法: ${APP_NAME} rename <目标> <新别名>`,
   errUsageRemove: `用法: ${APP_NAME} remove <别名|邮箱|ID>`,

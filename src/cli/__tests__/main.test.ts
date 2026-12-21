@@ -179,10 +179,14 @@ void describe('runCli end-to-end commands', () => {
       ['work', 'ci'],
     );
 
-    h.setProcesses([{ pid: 4242, kind: 'codex-cli', command: `codex --token ${apiKey}` }]);
+    h.setProcesses([
+      { pid: 4242, kind: 'codex-cli', command: `codex --token ${apiKey}` },
+      { pid: 4343, kind: 'codex-ide', host: 'Cursor', command: '/Users/dev/.cursor/extensions/openai.chatgpt/codex' },
+    ]);
     const blockedSwitch = await h.run(['use', 'work']);
     assert.equal(blockedSwitch.code, 1);
     assert.match(blockedSwitch.stderr, /codex-cli/);
+    assert.match(blockedSwitch.stderr, /codex-ide \[Cursor\] \(pid 4343\)/);
     assertNoSecrets(blockedSwitch.stderr, secrets);
 
     const forcedSwitch = await h.run(['use', 'work', '--force', '--json']);
@@ -195,7 +199,10 @@ void describe('runCli end-to-end commands', () => {
     };
     assert.equal(switchObj.changed, true);
     assert.equal(switchObj.writtenLocation, 'keyring');
-    assert.deepEqual(switchObj.runningProcesses, [{ pid: 4242, kind: 'codex-cli' }]);
+    assert.deepEqual(switchObj.runningProcesses, [
+      { pid: 4242, kind: 'codex-cli' },
+      { pid: 4343, kind: 'codex-ide', host: 'Cursor' },
+    ]);
     h.setProcesses([]);
 
     const undoDash = await h.run(['-']);
@@ -321,18 +328,23 @@ void describe('runCli end-to-end commands', () => {
     assert.equal(result.code, 0);
     assert.match(result.stdout, /Switched home -> work/);
     assert.match(result.stdout, /Restarted Codex.app/);
-    assert.match(result.stdout, /Restart Codex CLI/);
-    assert.doesNotMatch(result.stdout, /Restart Codex.app/);
+    assert.match(result.stdout, /Exit and reopen Codex CLI/);
+    assert.doesNotMatch(result.stdout, /Restart Codex.app|Exit and reopen Codex\.app/);
   });
 
   void it('lets Esc cancel a running-process prompt before add can clear the login', async (t) => {
     const h = makeHarness(t);
     await h.activeStore.write(makeTestChatGptSecret('work@example.com'));
-    h.setProcesses([{ pid: 123, kind: 'codex-cli', command: 'codex' }]);
+    h.setProcesses([
+      { pid: 123, kind: 'codex-cli', command: 'codex' },
+      { pid: 456, kind: 'codex-ide', host: 'Cursor', command: 'codex' },
+    ]);
     const before = await h.service.listAccounts();
     const result = await answerPrompt(h, ['add'], '\u001b');
     assert.equal(result.code, 1);
-    assert.match(result.text, /Codex CLI/);
+    assert.match(result.text, /Codex CLI \(pid 123\)/);
+    assert.match(result.text, /Cursor Codex \(pid 456\)/);
+    assert.match(result.text, /overwrite/i);
     assert.match(result.text, /cancelled/i);
     assert.deepEqual(await h.service.listAccounts(), before);
   });

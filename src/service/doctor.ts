@@ -9,12 +9,12 @@ import { resolveCodexAuthPath, resolveIndexPath, resolveSwitchHome } from '../co
 import { decodeCodexCredentialOffline, formatCredentialIdentity } from '../core/token-codec.ts';
 import { readVaultSecret } from '../keyring/chunked.ts';
 import { detectRunningCodexProcesses } from '../process/detector.ts';
+import { formatProcessIdentifier } from '../process/policy.ts';
 import { findAccountByCredential, readAccountIndexSync } from '../store/account-store.ts';
 import type { AccountRecord, CodexActiveStoreHealth, DoctorCheck, DoctorDeps, DoctorReport } from '../types.ts';
 import { assertVaultIdentityMatches, matchesVaultFingerprints } from './guards.ts';
 
 const STORE_DIAGNOSTIC_MAX_CHARS = 320;
-// Mirrors the bare command names passed to defaultCommandRunner, restart.ts and quota.ts on each platform.
 const HELPER_COMMANDS: Readonly<Record<string, readonly string[]>> = {
   darwin: ['osascript', 'open', 'ps'],
   linux: ['secret-tool', 'ps'],
@@ -279,7 +279,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   try {
     const running = await detectProcesses();
     if (running.length > 0) {
-      const detailList = running.map((p) => `${p.kind} (pid ${p.pid})`).join(', ');
+      const detailList = running.map((p) => formatProcessIdentifier(p)).join(', ');
       const hasDaemon = running.some((p) => p.kind === 'codex-daemon');
       checks.push({
         id: 'running-processes',

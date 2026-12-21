@@ -172,7 +172,7 @@ void describe('TUI account selection, contextual actions, and responsive clippin
     assert.match(text, /already taken/);
   });
 
-  void it('shows switch back, running CLI notice, and refresh only when relevant', () => {
+  void it('shows switch back, foreground exit notices, and refresh only when relevant', () => {
     const base = makeBaseState();
     const state = makeBaseState({
       cursor: 0,
@@ -181,11 +181,44 @@ void describe('TUI account selection, contextual actions, and responsive clippin
       runningProcesses: [{ pid: 99, kind: 'codex-cli', command: 'codex' }],
     });
     const text = renderTuiFrame(state, { columns: 96, rows: 24, color: false }).join('\n');
-    assert.match(text, /Restart Codex CLI/);
+    assert.match(text, /Exit Codex CLI before switching\./);
     assert.match(text, /\[u\] Switch back to ci/);
     assert.match(text, /\[Enter\] Refresh/);
     assert.equal(text.includes('✓ active'), true);
     assert.equal(text.includes('[Enter] Switch'), false);
+
+    const ideText = renderTuiFrame(
+      makeBaseState({
+        runningProcesses: [{ pid: 123, kind: 'codex-ide', host: 'Cursor', command: 'codex' }],
+      }),
+      { columns: 96, rows: 24, color: false },
+    ).join('\n');
+    assert.match(ideText, /Exit Cursor Codex before switching\./);
+
+    const appText = renderTuiFrame(
+      makeBaseState({
+        runningProcesses: [{ pid: 124, kind: 'codex-app', command: 'Codex' }],
+      }),
+      { columns: 96, rows: 24, color: false, locale: 'zh' },
+    ).join('\n');
+    assert.match(appText, /Codex\.app 运行中，按 Enter 可先关闭再切换。/);
+    assert.doesNotMatch(appText, /切换前请先退出 Codex\.app/);
+
+    const appTextEn = renderTuiFrame(
+      makeBaseState({
+        runningProcesses: [{ pid: 124, kind: 'codex-app', command: 'Codex' }],
+      }),
+      { columns: 96, rows: 24, color: false, locale: 'en' },
+    ).join('\n');
+    assert.match(appTextEn, /Codex\.app running\. Press Enter to close & switch\./);
+
+    const daemonOnlyText = renderTuiFrame(
+      makeBaseState({
+        runningProcesses: [{ pid: 125, kind: 'codex-daemon', command: 'codex' }],
+      }),
+      { columns: 96, rows: 24, color: false },
+    ).join('\n');
+    assert.doesNotMatch(daemonOnlyText, /Exit .* before switching/);
   });
 
   void it('renders destructive remove drawer requiring [y] rather than Enter', () => {
@@ -219,25 +252,73 @@ void describe('TUI account selection, contextual actions, and responsive clippin
     assert.equal(tinyZh.interactive, false);
     assert.equal(tinyZh.lines[0], '请放大终端');
 
-    const runningState = makeBaseState({
-      mode: {
-        kind: 'confirm-switch-running',
-        expectedActiveFingerprint: null,
-        target: makeAccount('ci', { email: null, authKind: 'apikey', apiKeyHint: 'sk-...1234' }),
-        processes: [{ pid: 99, kind: 'codex-app', command: 'Codex' }],
-        autoSaveUnsaved: false,
+    const ciTarget = makeAccount('ci', { email: null, authKind: 'apikey', apiKeyHint: 'sk-...1234' });
+    const modalCases = [
+      {
+        mode: {
+          kind: 'confirm-switch-running' as const,
+          expectedActiveFingerprint: null,
+          target: ciTarget,
+          processes: [{ pid: 99, kind: 'codex-app' as const, command: 'Codex' }],
+          autoSaveUnsaved: false,
+        },
+        en: [/Codex\.app \(pid 99\)/, /\[Enter\] Close App & switch/, /\[r\] Re-check/, /\[f\] Force switch/],
+        zh: [/Codex\.app \(pid 99\)/, /\[Enter\] 关闭 App 并切换/, /\[r\] 重新检测/, /\[f\] 强行切换/],
       },
-    });
-    for (const locale of ['en', 'zh'] as const) {
-      const lines = renderTuiFrame(runningState, { columns: 44, rows: 24, color: true, locale });
-      const prompt = stripAnsi(lines.join('\n'));
-      assert.match(prompt, /\[s\] (Switch only|仅切换)/);
-      assert.match(prompt, /\[Enter\] (Switch & restart App|切换并重启 App)/);
-      for (const line of lines) {
-        assert.ok(
-          visibleLength(line) <= 44,
-          `Expected <= 44 cols (${locale}), got ${visibleLength(line)}: ${stripAnsi(line)}`,
-        );
+      {
+        mode: {
+          kind: 'confirm-switch-running' as const,
+          expectedActiveFingerprint: null,
+          target: ciTarget,
+          processes: [
+            { pid: 123, kind: 'codex-ide' as const, host: 'Cursor', command: 'codex' },
+            { pid: 456, kind: 'codex-cli' as const, command: 'codex' },
+          ],
+          autoSaveUnsaved: false,
+        },
+        en: [/Cursor Codex \(pid 123\)/, /Codex CLI \(pid 456\)/, /\[Enter\] Re-check/, /\[f\] Force switch/],
+        zh: [/Cursor Codex 插件 \(pid 123\)/, /Codex CLI \(pid 456\)/, /\[Enter\] 重新检测/, /\[f\] 强行切换/],
+      },
+      {
+        mode: {
+          kind: 'confirm-switch-running' as const,
+          expectedActiveFingerprint: null,
+          target: ciTarget,
+          processes: [],
+          probeFailed: true,
+          autoSaveUnsaved: false,
+        },
+        en: [/process status unknown/, /\[Enter\] Re-check/, /\[f\] Force switch/],
+        zh: [/无法确认 Codex 进程状态/, /\[Enter\] 重新检测/, /\[f\] 强行切换/],
+      },
+      {
+        mode: {
+          kind: 'confirm-add-running' as const,
+          expectedActiveFingerprint: null,
+          processes: [{ pid: 789, kind: 'codex-ide' as const, host: 'VS Code', command: 'codex' }],
+        },
+        en: [/VS Code Codex \(pid 789\)/, /\[Enter\] Re-check/, /\[f\] Continue anyway/],
+        zh: [/VS Code Codex 插件 \(pid 789\)/, /\[Enter\] 重新检测/, /\[f\] 仍要继续/],
+      },
+    ];
+    for (const item of modalCases) {
+      for (const locale of ['en', 'zh'] as const) {
+        const lines = renderTuiFrame(makeBaseState({ mode: item.mode }), {
+          columns: 44,
+          rows: 24,
+          color: true,
+          locale,
+        });
+        const prompt = stripAnsi(lines.join('\n')).replace(/\n│\s+/g, ' ');
+        for (const pattern of item[locale]) {
+          assert.match(prompt, pattern);
+        }
+        for (const line of lines) {
+          assert.ok(
+            visibleLength(line) <= 44,
+            `Expected <= 44 cols (${locale}), got ${visibleLength(line)}: ${stripAnsi(line)}`,
+          );
+        }
       }
     }
   });

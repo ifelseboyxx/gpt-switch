@@ -42,8 +42,8 @@ flowchart TD
 | `keyring` | `src/keyring/` | `types`, `core`, `keyring` | Platform OS keyring adapters (`macos`, `linux`, `windows`), `MemoryKeyring`, and two-generation chunked vault protocol. |
 | `codex` | `src/codex/` | `types`, `core`, `keyring`, `codex` | Active Codex credential store adapter for `file`, `keyring`, `auto`, and `ephemeral` modes, plus the on-demand quota adapter. |
 | `store` | `src/store/` | `types`, `core`, `store` | Sanitized `accounts.json` schema validation, query matching, and `SECRET_LEAK_GUARD_RE` enforcement. |
-| `process` | `src/process/` | `types`, `core`, `process` | Codex process detection, desktop restart, and managed daemon restart. |
-| `service` | `src/service/` | `types`, `core`, `keyring`, `codex`, `store`, `process`, `service` | Transactional account switcher, add-account workflow, guards, commit and rollback logic, and `doctor` checks. |
+| `process` | `src/process/` | `types`, `core`, `process` | Codex process detection (`cli`, `ide`, `app`, `daemon`), guard policy classification, and two-phase desktop and daemon stop/start helpers. |
+| `service` | `src/service/` | `types`, `core`, `keyring`, `codex`, `store`, `process`, `service` | Transactional account switcher, stop-before-write process lifecycle, add-account workflow, guards, commit and rollback logic, and `doctor` checks. |
 | `cli` | `src/cli/` | All lower layers and `cli` | Argument parsing, command formatting, zero-flicker TUI, and English and Chinese localization. |
 | `root` | `src/*.ts` | All layers | Package exports (`src/index.ts`) and executable CLI entry (`src/cli-entry.ts`). |
 
@@ -138,6 +138,7 @@ Store mode resolution (`src/core/codex-config.ts`) checks `GPT_SWITCH_CODEX_STOR
 sequenceDiagram
   participant Caller
   participant Service as AccountSwitcherService
+  participant Procs as Desktop / Daemon
   participant Vault as OS Keyring Vault
   participant Active as CodexActiveStore
   participant Index as accounts.json
@@ -147,6 +148,10 @@ sequenceDiagram
   Service->>Active: read active credential
   Service->>Vault: readVerifiedBackup(target)
   Service->>Service: checkUnsavedActiveGuard + checkProcessGuard
+  opt --restart-app / --restart-daemon
+    Service->>Procs: stopBeforeWrite (App first, then Daemon)
+    Service->>Active: re-read active slot (capture pre-exit refresh)
+  end
   opt Active token drifted since last save
     Service->>Vault: writeVerifiedBackup(outgoing) + readback check
     Service->>Index: atomic update outgoing fingerprints
@@ -154,15 +159,20 @@ sequenceDiagram
   Service->>Active: assertActiveUnchanged(rawActive)
   Service->>Active: write(targetSecret)
   Service->>Active: readback + verify payloadFingerprint
-  alt Write or verification fails
+  alt Write, verification, or post-stop check fails
     Service->>Active: rollbackActiveSlot (preserve racing third-party login)
+    Service->>Procs: recoverStopped (best-effort restart stopped targets)
     Service-->>Caller: throw error
   else Readback matches target
     Service->>Index: atomic update lastSwitchedAt + previousAccountId
     alt Index write fails
       Service->>Active: rollbackActiveSlot
+      Service->>Procs: recoverStopped
       Service-->>Caller: throw index-failed error
     else Success
+      opt Stopped processes
+        Service->>Procs: startAfterCommit (Daemon first, then App)
+      end
       Service-->>Caller: SwitchAccountResult
     end
   end
@@ -174,15 +184,16 @@ Key transaction invariants:
 - **Race-safe rollback.** Before restoring `rawActive` (or clearing an originally empty slot), `rollbackActiveSlot` reads the active slot again. If the slot contains a different payload, rollback leaves it intact even when the account ID matches the target.
 - **Add-account flow.** `prepareAddAccount` enforces process and unsaved guards, syncs any drifted token, verifies the outgoing backup, and clears the active slot. `completeAddAccount` rejects re-logging into the same account (`isSameCredential`), and `rollbackAddAccount` restores `previousRawSecret` if the user cancels `codex login`.
 
-## Process detection and graceful restart
+## Process detection and graceful stop-before-write
 
-- On POSIX, `src/process/detector.ts` runs `ps -axo pid=,lstart=,command=`. It ignores transient `codex app-server daemon` helpers. Only a `codex app-server --managed-daemon` process whose PID matches `$CODEX_HOME/app-server-daemon/daemon.pid` qualifies for restart. On Windows, `tasklist /FO CSV /NH` exposes image names only, so the picker cannot distinguish a managed daemon from the CLI. Both probes have a 4-second timeout.
-- The picker asks for confirmation when it detects a CLI session, a desktop app, or a failed probe. Enter requests a restart of the detected app and daemon. Pressing `s` switches without a restart. When only the daemon is running, the picker skips the prompt. The service repeats the process check under the switch lock before it writes credentials.
-- Command-line switches request restarts with `--restart-daemon` and `--restart-app`. After a verified switch, `restartCodexDaemon` runs `codex app-server daemon restart` with a 10-second timeout and a restricted environment scoped to `CODEX_HOME`. If both restarts are requested, the daemon runs first. A restart failure leaves the verified login in place. Before signaling any desktop PID, `verifyMatchingAppPids` checks `pid`, `command`, and `startedAt` again.
+- On POSIX, `src/process/detector.ts` runs `ps -axo pid=,lstart=,command=`. It classifies four kinds: `codex-cli`, `codex-ide` (IDE extension binaries matching `/extensions/openai.chatgpt.../codex`, with static host labels for Cursor, VS Code, Windsurf, and Antigravity, including paths with spaces and leading flags such as `-c features.code_mode_host=true app-server`), `codex-app` (`Codex.app/Contents/MacOS/Codex` and bundled `Codex.app/Contents/Resources/.../codex` helpers), and `codex-daemon` (`app-server --managed-daemon` whose PID matches `$CODEX_HOME/app-server-daemon/daemon.pid`). Transient `codex app-server daemon` helpers are ignored. On Windows, `tasklist /FO CSV /NH` exposes image names only, so the probe cannot distinguish IDE extensions or a managed daemon from `codex.exe`. Both probes have a 4-second timeout.
+- `src/process/policy.ts` (`analyzeRunningProcesses`) reduces detected processes into one `ProcessGuardState`: `clear`, `probe-failed`, `daemon-only`, `restartable-only` (desktop app with optional daemon, zero CLI/IDE sessions), or `blocked-sessions` (at least one `codex-cli` or `codex-ide`).
+- In the picker, `daemon-only` switches immediately by stopping and restarting the daemon. `restartable-only` prompts with `[Enter]` to close `Codex.app` (and daemon) before writing credentials, `[r]` to re-check, `[f]` to force-switch, or `Esc` to cancel. `blocked-sessions` and `probe-failed` show exact host and PID details and bind `[Enter]` and `[r]` to re-check instead of switching; forcing requires explicit `[f]`. The service repeats the process check under the switch lock before modifying state.
+- Command-line switches request managed lifecycle handling with `--restart-daemon` and `--restart-app`. In non-TTY runs, when the requested restart flags cover every running process (no CLI or IDE sessions), the guard proceeds without requiring `--force` so stop failures still abort safely. `src/service/process-lifecycle.ts` runs stop-before-write inside the switch lock: it stops `Codex.app` first and the managed daemon second (`codex app-server daemon stop` with a 10-second timeout, restricted `CODEX_HOME` environment, and bounded POSIX exit polling), re-reads the active slot to capture any final pre-exit token refresh (rejecting account swaps as `session-changed`), commits and verifies the target credential, then runs `codex app-server daemon start` and relaunches `Codex.app`. If stopping or any post-stop step fails without `--force`, the switch aborts before committing and attempts to restart any already-stopped targets (reporting unrecovered targets in the error). If starting after a verified commit fails, the new login stays active.
 - Desktop shutdown stays within a 5-second budget with zero `SIGKILL`:
-  - On macOS, `osascript -e 'tell application "Codex" to quit'` runs first, followed by `SIGTERM` if the app stays open, then `open -a Codex` after exit.
-  - On Linux, `SIGTERM` closes the app and `gpt-switch` prompts you to reopen it.
-  - On Windows, PowerShell calls `CloseMainWindow()` and `gpt-switch` prompts you to reopen the app from Start Menu.
+  - On macOS, `osascript -e 'tell application "Codex" to quit'` runs first, followed by `SIGTERM` on PIDs re-verified against `pid`, `command`, and `startedAt`, then `open -a Codex` after commit.
+  - On Linux, verified `SIGTERM` closes the app and `gpt-switch` prompts you to reopen it after commit.
+  - On Windows, PowerShell calls `CloseMainWindow()` on verified PIDs and `gpt-switch` prompts you to reopen the app from Start Menu after commit.
 
 ## Shared CODEX_HOME and OS keyring vault tradeoffs
 

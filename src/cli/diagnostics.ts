@@ -66,8 +66,12 @@ function chineseAccountMessage(error: AccountError): string {
       return `无法确认 Codex 是否正在运行。请先关闭相关进程再重试。系统提示：${issue.detail}`;
     case 'process-running':
       return issue.canRestartDaemon === true
-        ? `请先关闭正在运行的 Codex 进程（${issue.detail}）再重试，或使用 --force --restart-daemon 切换并重启后台 daemon。`
+        ? `请先关闭正在运行的 Codex 进程（${issue.detail}）再重试，或使用 --restart-daemon 先停再切并重启后台 daemon。`
         : `请先关闭正在运行的 Codex 进程（${issue.detail}）再重试，或使用 --force 覆盖。`;
+    case 'process-stop-failed':
+      return issue.target === 'app'
+        ? `切换前无法停止 Codex.app（${issue.detail}）。请先手动关闭 Codex.app 后重试，或使用 --force。`
+        : `切换前无法停止 Codex daemon（${issue.detail}）。请先手动停止后再重试，或使用 --force。`;
     case 'unsaved':
       return `当前会话（${issue.detail}）尚未保存。请先运行 ${APP_NAME} save。`;
     case 'probe-cancelled':
@@ -85,10 +89,27 @@ export function isAliasInputError(err: unknown): boolean {
   return err instanceof AliasValidationError || (err instanceof AccountError && err.issue.code === 'alias-conflict');
 }
 
+function chineseUnrecoveredSuffix(unrecovered: readonly ('app' | 'daemon')[]): string {
+  const hasApp = unrecovered.includes('app');
+  const hasDaemon = unrecovered.includes('daemon');
+  if (hasApp && hasDaemon) {
+    return ' Codex.app 与 Codex daemon 已停止且未能自动恢复，请手动重开并执行 "codex app-server daemon restart"。';
+  }
+  if (hasApp) {
+    return ' Codex.app 已关闭且无法自动重开，请手动重新打开。';
+  }
+  return ' Codex daemon 已停止且未能自动重拉，请执行 "codex app-server daemon restart"。';
+}
+
 export function formatDiagnostic(err: unknown, fallback: string, locale: CliLocale): string {
   let message = err instanceof Error ? err.message : typeof err === 'string' ? err : fallback;
   if (locale === 'zh') {
-    if (err instanceof AccountError) message = chineseAccountMessage(err);
+    if (err instanceof AccountError) {
+      message = chineseAccountMessage(err);
+      if (err.unrecoveredProcesses !== undefined && err.unrecoveredProcesses.length > 0) {
+        message += chineseUnrecoveredSuffix(err.unrecoveredProcesses);
+      }
+    }
     if (err instanceof AliasValidationError) message = chineseAliasMessage(err.reason);
   }
   return sanitizeDiagnosticText(message, fallback, DIAGNOSTIC_MAX_CHARS);

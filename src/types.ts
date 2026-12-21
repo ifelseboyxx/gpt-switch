@@ -123,12 +123,13 @@ export type CommandRunner = (
   options?: CommandRunOptions,
 ) => Promise<CommandResult>;
 
-export type CodexProcessKind = 'codex-cli' | 'codex-app' | 'codex-daemon';
+export type CodexProcessKind = 'codex-cli' | 'codex-ide' | 'codex-app' | 'codex-daemon';
 
 export interface RunningProcessInfo {
   readonly pid: number;
   readonly kind: CodexProcessKind;
   readonly command: string;
+  readonly host?: string;
   readonly startedAt?: string;
 }
 
@@ -156,6 +157,8 @@ export interface SaveAccountResult {
 
 export type SwitchProgressPhase =
   | 'checking'
+  | 'stopping-app'
+  | 'stopping-daemon'
   | 'saving-unsaved'
   | 'syncing-previous'
   | 'writing-active'
@@ -170,6 +173,7 @@ export interface SwitchAccountOptions {
   readonly autoSaveUnsaved?: boolean;
   readonly restartApp?: boolean;
   readonly restartDaemon?: boolean;
+  readonly ignoreMissingRestartTargets?: boolean;
   readonly now?: () => Date;
   readonly confirmProceed?: (warning: SwitchGuardPrompt) => Promise<boolean>;
   readonly onPhase?: (phase: SwitchProgressPhase, detail?: string) => void;
@@ -261,6 +265,11 @@ export interface ProcessDetectorOptions {
   readonly timeoutMs?: number;
 }
 
+export interface StopProcessResult {
+  readonly stopped: boolean;
+  readonly reason?: string;
+}
+
 export interface RestartDesktopResult {
   readonly restarted: boolean;
   readonly reason: string;
@@ -280,9 +289,12 @@ export interface RestartDaemonResult {
 
 export interface RestartDaemonOptions {
   readonly codexHome: string;
+  readonly platform?: NodeJS.Platform;
   readonly env?: NodeJS.ProcessEnv;
   readonly runCommand?: CommandRunner;
   readonly timeoutMs?: number;
+  readonly waitMs?: number;
+  readonly detectProcesses?: (options?: { readonly timeoutMs?: number }) => Promise<readonly RunningProcessInfo[]>;
 }
 
 export interface SwitcherServiceDeps {
@@ -294,9 +306,15 @@ export interface SwitcherServiceDeps {
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
   readonly detectProcesses?: () => Promise<readonly RunningProcessInfo[]>;
+  readonly stopDesktopApp?: (processes: readonly RunningProcessInfo[]) => Promise<StopProcessResult>;
+  readonly relaunchDesktopApp?: () => Promise<{ restarted: boolean; reason?: string }>;
+  readonly stopDaemon?: (processes: readonly RunningProcessInfo[]) => Promise<StopProcessResult>;
+  readonly startDaemon?: () => Promise<{ restarted: boolean; reason?: string }>;
+  /** @deprecated Prefer stopDesktopApp + relaunchDesktopApp for stop-before-write safety. */
   readonly restartDesktopApp?: (
     processes: readonly RunningProcessInfo[],
   ) => Promise<{ restarted: boolean; reason?: string }>;
+  /** @deprecated Prefer stopDaemon + startDaemon for stop-before-write safety. */
   readonly restartDaemon?: (
     processes: readonly RunningProcessInfo[],
   ) => Promise<{ restarted: boolean; reason?: string }>;
@@ -326,6 +344,7 @@ export interface PreparedAddSession {
   readonly previousSummary: DecodedCodexCredential | null;
   readonly previousAccount: AccountRecord | null;
   readonly autoSavedAccount?: AccountRecord | null;
+  readonly stoppedDaemon?: boolean;
 }
 
 export interface AccountSwitcherService {
@@ -403,6 +422,8 @@ export interface CliRuntimeDeps {
   readonly runDoctorFn?: () => Promise<DoctorReport>;
 }
 
+export type UnrecoveredProcessTarget = 'app' | 'daemon';
+
 export type AccountIssue =
   | {
       readonly code:
@@ -421,6 +442,11 @@ export type AccountIssue =
       readonly code: 'process-running';
       readonly detail: string;
       readonly canRestartDaemon?: boolean;
+    }
+  | {
+      readonly code: 'process-stop-failed';
+      readonly target: 'app' | 'daemon';
+      readonly detail: string;
     }
   | {
       readonly code: 'process-probe' | 'unsaved' | 'ephemeral-store' | 'unsupported-store';

@@ -80,8 +80,8 @@ irm https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/instal
 Choose one command to install the package from the GitHub release.
 
 ```sh
-npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.3.0/gpt-switch-0.3.0.tgz
-pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.3.0/gpt-switch-0.3.0.tgz
+npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.4.0/gpt-switch-0.4.0.tgz
+pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.4.0/gpt-switch-0.4.0.tgz
 ```
 
 ## Quick start
@@ -108,7 +108,7 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.3.0/g
    gpt-switch -
    ```
 
-   In a script, use `gpt-switch use work --force --restart-daemon` to switch and restart the managed daemon. The `--force` flag skips the process prompt. If the restart fails, the new login stays active. Run `codex app-server daemon restart` to retry.
+   In a script, use `gpt-switch use work --restart-daemon` to stop a lone managed daemon before writing credentials and start it again after switching (aborts before writing if stopping fails or if a CLI/IDE session is running; add `--force` only to override guards or stop failures). If starting fails after the write, the new login stays active. Run `codex app-server daemon restart` to retry.
 
 5. Check keyring health, Codex store configuration, and vault integrity.
 
@@ -122,8 +122,9 @@ pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.3.0/g
 
 | Action | Keys and behavior |
 | --- | --- |
-| Switch | Select an account with the arrows or a number and press Enter. If only the managed daemon is running, the picker restarts it automatically. |
-| With the CLI or desktop app open | At the prompt, press Enter to switch and restart the detected desktop app and daemon, `s` to switch only, or Esc to cancel. Reopen existing Codex CLI sessions manually. |
+| Switch | Select an account with the arrows or a number and press Enter. If only the managed daemon is running, the picker stops it before writing credentials and starts it again after switching. |
+| With CLI or IDE extensions open | The picker lists each running session with its PID (including Cursor, VS Code, Windsurf, and Antigravity Codex extensions). Exit those sessions first, then press Enter to re-check and continue. Press `f` to force-switch anyway, or Esc to cancel. |
+| With only Codex.app open | Press Enter to close `Codex.app` (and any managed daemon) before writing credentials and reopen it after switching, `r` to re-check, `f` to force-switch, or Esc to cancel. |
 | Switch back | Press `u`. Like `gpt-switch -`, this selects the other account if two are saved and there is no previous switch. |
 | Refresh quota | Press `g` to refresh the **active login** online via Codex. Press Esc to cancel a refresh in progress. |
 | Inspect | Press `i` for the selected identity and current storage location. Press `i` or Esc to close. |
@@ -162,8 +163,8 @@ When switching or signing out interactively with an unsaved login, press Enter t
 | `-a, --alias <name>` | `save`, `add` | Assign an explicit alias (1 to 64 chars, starts with alphanumeric, allows `.`, `_`, `@`, `+`, `-`). |
 | `-f, --force` | `use`, `add`, `logout`, `remove` | Bypass the process guard or skip the interactive removal prompt. |
 | `--discard-unsaved` | `use`, `add`, `logout` | Proceed without saving an active session that is not yet in `gpt-switch-vault`. |
-| `--restart-app` | `use` | Gracefully restart a running Codex desktop app after switching (no `SIGKILL`). |
-| `--restart-daemon` | `use` | Restart a running Codex managed `app-server` daemon via `codex app-server daemon restart` after switching. |
+| `--restart-app` | `use` | Stop a running Codex desktop app gracefully before writing credentials and relaunch it on macOS after switching (no `SIGKILL`). |
+| `--restart-daemon` | `use` | Stop a running Codex managed `app-server` daemon before writing credentials and start it again after switching. |
 | `--json` | Subcommands | Write sanitized JSON to stdout. `add` still requires a terminal and sends prompts to stderr. |
 | `--no-color` | All | Disable ANSI colors and the terminal logo. |
 
@@ -206,12 +207,22 @@ File mode can update the target of an `auth.json` symlink. Operations that remov
 
 Every switch runs inside an exclusive `.lock` and follows these checks:
 
-1. Checks for running Codex processes. On macOS and Linux, the picker identifies the managed daemon by its PID in `$CODEX_HOME/app-server-daemon/daemon.pid`. If it is the only Codex process, the picker switches and restarts it without a prompt. The `use` command still requires confirmation or `--force` when Codex is running.
+1. Checks for running Codex processes, including Codex CLI terminals, IDE extensions (Cursor, VS Code, Windsurf, and Antigravity), `Codex.app`, and the managed daemon for `$CODEX_HOME`. If only the managed daemon is running, the picker stops it before writing credentials and starts it again after switching (including when adding an account). If a CLI or IDE session is running, the picker lists each PID and defaults Enter to re-checking so you can exit those sessions first. In scripts, `use --restart-daemon` (or `--restart-app`) proceeds without `--force` when those flags cover all running processes; otherwise `use` requires confirmation or `--force`.
 2. Blocks switching away from an unsaved active login unless you save it or pass `--discard-unsaved`.
-3. Auto-syncs refreshed `refresh_token` and `access_token` payloads back to `gpt-switch-vault` when the active session's `payloadFingerprint` has drifted since the last save.
-4. Verifies the target credential in `gpt-switch-vault` before writing, then reads back the active slot and checks its SHA-256 `payloadFingerprint`.
-5. Rolls back to the previous credential if write verification or index persistence fails, while leaving any concurrent third-party `codex login` intact.
-6. With `--restart-app`, closes the Codex desktop app gracefully within a 5-second timeout (`osascript` quit and `SIGTERM` on macOS, `SIGTERM` on Linux, `CloseMainWindow()` on Windows) and relaunches `Codex.app` on macOS. With `--restart-daemon`, runs `codex app-server daemon restart` scoped to `CODEX_HOME` so new Codex CLI sessions pick up the switched login.
+3. With `--restart-app` or `--restart-daemon`, stops `Codex.app` and the managed daemon before syncing outgoing tokens or writing the new credential (`osascript` quit and `SIGTERM` on macOS, `SIGTERM` on Linux, `CloseMainWindow()` on Windows, `codex app-server daemon stop` for the daemon, no `SIGKILL`). If stopping fails without `--force`, the switch aborts before touching the active credential slot.
+4. Auto-syncs refreshed `refresh_token` and `access_token` payloads back to `gpt-switch-vault` when the active session's `payloadFingerprint` has drifted since the last save, including any final refresh written while the desktop app or daemon exited.
+5. Verifies the target credential in `gpt-switch-vault` before writing, then reads back the active slot and checks its SHA-256 `payloadFingerprint`.
+6. Rolls back to the previous credential if write verification or index persistence fails, while leaving any concurrent third-party `codex login` intact.
+7. After a verified write, starts the stopped managed daemon (`codex app-server daemon start`) and relaunches `Codex.app` on macOS.
+
+### Recommended switching routine
+
+Running Codex sessions keep their credentials in memory and can overwrite the active credential slot when they refresh tokens. Because all accounts share local state inside `$CODEX_HOME`, follow this order when switching accounts:
+
+1. Exit open Codex CLI terminals and IDE extensions (such as Cursor or VS Code), and close `Codex.app` (or let the picker close `Codex.app` when no CLI or IDE session is running).
+2. Switch accounts with `gpt-switch` or `gpt-switch use <alias>`.
+3. Open a new Codex session and run `/status` to confirm the active account.
+4. Start a fresh thread instead of running `codex resume` on a thread created under another account.
 
 ## Documentation and development
 

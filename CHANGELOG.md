@@ -1,3 +1,11 @@
+## gpt-switch v0.4.0
+
+- Switching, logging out, and guided `add` now guard against running Codex CLI, Codex IDE extension (`codex-ide`), Codex Desktop (`codex-app`), and managed daemon (`codex-daemon`) processes, including executables under paths with spaces, hyphens, or `=`.
+- When live Codex CLI or IDE sessions are running, switching is blocked by default to avoid concurrent multi-account traffic and token-refresh overwrites. In the picker, Enter re-checks processes and `f` forces the switch; in the CLI, `--force` or explicit TTY confirmation is required, and forced switches warn you to exit and reopen old sessions immediately.
+- Managed `Codex.app` and `codex-daemon` restarts now follow a stop-before-write lifecycle: `gpt-switch` stops running targets, waits for exit confirmation before writing credentials, and restarts them afterward. If a switch or guided `add` aborts after stopping a target, `gpt-switch` attempts to restart already-stopped targets and reports any target that could not be recovered.
+- Non-interactive `use --restart-app` and `--restart-daemon` runs now proceed without `--force` when the requested flags cover every running process, while still aborting on stop failure. TTY prompts and picker banners distinguish managed App/daemon targets from unmanaged CLI/IDE sessions, and guided `add` in the picker stops and restores a lone managed daemon around credential changes.
+- Library consumers gain `codex-ide` in `CodexProcessKind`, `stopping-app` / `stopping-daemon` switch phases, `stopCodexApp` / `stopCodexDaemon` hooks, `ignoreMissingRestartTargets`, and `UnrecoveredProcessTarget` on `AccountError.unrecoveredProcesses`.
+
 ## gpt-switch v0.3.0
 
 - Quota now matches `agy-switch`. Press `g` in the picker to refresh the active login's quota, and Esc to cancel a refresh in progress. The old `v` toggle is gone.

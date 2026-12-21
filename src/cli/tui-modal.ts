@@ -1,5 +1,6 @@
 import { MAX_ALIAS_LENGTH } from '../core/constants.ts';
 import { AliasValidationError } from '../core/guards.ts';
+import { analyzeRunningProcesses } from '../process/policy.ts';
 import type { CliLocale } from '../types.ts';
 import { formatDiagnostic } from './diagnostics.ts';
 import type { TuiActions } from './tui-actions.ts';
@@ -52,7 +53,8 @@ export async function handleModalKey(
     return;
   }
   if (mode.kind === 'confirm-add-running') {
-    if (enter) await actions.startGuidedAdd({ force: true });
+    if (enter || lower === 'r') await actions.startGuidedAdd();
+    else if (lower === 'f') await actions.startGuidedAdd({ force: true });
     return;
   }
   const { target, expectedActiveFingerprint } = mode;
@@ -62,12 +64,52 @@ export async function handleModalKey(
     }
     return;
   }
-  if (!enter && lower !== 's') return;
-  await actions.executeSwitch(target, {
-    force: true,
-    autoSaveUnsaved: mode.autoSaveUnsaved,
-    expectedActiveFingerprint,
-    restartApp: enter && mode.processes.some((p) => p.kind === 'codex-app'),
-    restartDaemon: enter && mode.processes.some((p) => p.kind === 'codex-daemon'),
-  });
+  const guard = analyzeRunningProcesses(mode.processes, mode.probeFailed === true);
+  if (guard.kind === 'restartable-only') {
+    if (enter) {
+      await actions.executeSwitch(target, {
+        autoSaveUnsaved: mode.autoSaveUnsaved,
+        expectedActiveFingerprint,
+        restartApp: guard.hasApp,
+        restartDaemon: guard.hasDaemon,
+        ignoreMissingRestartTargets: true,
+        confirmProceed: (prompt) => {
+          if (prompt.reason !== 'running-processes' || prompt.processes === undefined) {
+            return Promise.resolve(false);
+          }
+          const live = analyzeRunningProcesses(prompt.processes);
+          if (live.kind === 'daemon-only') {
+            return Promise.resolve(guard.hasDaemon);
+          }
+          return Promise.resolve(
+            live.kind === 'restartable-only' && (!live.hasApp || guard.hasApp) && (!live.hasDaemon || guard.hasDaemon),
+          );
+        },
+      });
+      return;
+    }
+    if (lower === 'r') {
+      await actions.recheckSwitchRunning(mode);
+      return;
+    }
+    if (lower === 'f') {
+      await actions.executeSwitch(target, {
+        force: true,
+        autoSaveUnsaved: mode.autoSaveUnsaved,
+        expectedActiveFingerprint,
+      });
+    }
+    return;
+  }
+  if (enter || lower === 'r') {
+    await actions.recheckSwitchRunning(mode);
+    return;
+  }
+  if (lower === 'f') {
+    await actions.executeSwitch(target, {
+      force: true,
+      autoSaveUnsaved: mode.autoSaveUnsaved,
+      expectedActiveFingerprint,
+    });
+  }
 }

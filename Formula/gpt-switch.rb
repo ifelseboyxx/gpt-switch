@@ -1,9 +1,9 @@
 class GptSwitch < Formula
   desc "Switch Codex CLI accounts offline and check quota on demand"
   homepage "https://github.com/ifelseboyxx/gpt-switch"
-  url "https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.3.0/gpt-switch.mjs",
+  url "https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.4.0/gpt-switch.mjs",
       using: :nounzip
-  sha256 "9346c993a331b88dcaf52f4f28f7f9223822da115b875a2549f0fd39e53e3ebe"
+  sha256 "24760d2b71bb49f284b10671f4a5f2c968ddc60481d4bd8cbb045e6a5bd2cbbf"
   license "MIT"
 
   depends_on "node"

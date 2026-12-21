@@ -1,6 +1,7 @@
 import { MAX_ALIAS_LENGTH } from '../core/constants.ts';
 import { isValidAlias, sanitizeDiagnosticText } from '../core/guards.ts';
 import { decodeCodexCredentialOffline, deriveProfileId, formatCredentialIdentity } from '../core/token-codec.ts';
+import { analyzeRunningProcesses, formatProcessIdentifier } from '../process/policy.ts';
 import {
   countAccountsByEmail,
   findAccountByCredential,
@@ -199,7 +200,14 @@ export async function checkProcessGuard(
   allowRestartDaemonHint: boolean,
 ): Promise<void> {
   if (running.length === 0 || options.force === true) return;
-  const summary = running.map((p) => `${p.kind} (pid ${p.pid})`).join(', ');
+  const guard = analyzeRunningProcesses(running);
+  const fullyManaged =
+    (guard.kind === 'daemon-only' && options.restartDaemon === true) ||
+    (guard.kind === 'restartable-only' &&
+      (!guard.hasApp || options.restartApp === true) &&
+      (!guard.hasDaemon || options.restartDaemon === true));
+  if (fullyManaged && options.confirmProceed === undefined) return;
+  const summary = running.map((p) => formatProcessIdentifier(p)).join(', ');
   const prompt: SwitchGuardPrompt = {
     reason: 'running-processes',
     message: `Active Codex process detected: ${summary}. Active sessions will not pick up the new account until restarted.`,
@@ -212,8 +220,8 @@ export async function checkProcessGuard(
     }
     return;
   }
-  const canRestartDaemon = allowRestartDaemonHint && running.some((p) => p.kind === 'codex-daemon');
-  const daemonHint = canRestartDaemon ? ' (add --restart-daemon to restart the Codex daemon)' : '';
+  const canRestartDaemon = allowRestartDaemonHint && guard.kind === 'daemon-only';
+  const daemonHint = canRestartDaemon ? ' (or pass --restart-daemon to stop and restart the Codex daemon)' : '';
   throw new AccountError(
     { code: 'process-running', detail: summary, ...(canRestartDaemon ? { canRestartDaemon: true } : {}) },
     `Refused to modify credentials while Codex is running (${summary}). Close active sessions first or pass --force${daemonHint}.`,

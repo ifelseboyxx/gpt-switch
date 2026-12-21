@@ -19,7 +19,13 @@ import {
 } from './format.ts';
 import { runCliGuidedAdd } from './guided-add.ts';
 import { getCliMessages } from './i18n-cli.ts';
-import { formatProcessSummary, formatSwitchPhaseText, getTuiMessages, resolveCliLocale } from './i18n.ts';
+import {
+  formatProcessDetails,
+  formatProcessSummary,
+  formatSwitchPhaseText,
+  getTuiMessages,
+  resolveCliLocale,
+} from './i18n.ts';
 import { detectTerminalLogoMode } from './logo.ts';
 import { createInlineSpinner, isReducedMotion } from './motion.ts';
 import { askYesNo } from './prompts.ts';
@@ -80,12 +86,37 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
         ? async (prompt: SwitchGuardPrompt): Promise<boolean> => {
             if (prompt.reason === 'unsaved-active') return false;
             const t = getTuiMessages(locale);
-            const notice =
-              prompt.reason === 'process-probe-failed'
-                ? t.processProbeUnknown
-                : c.runningSessions(formatProcessSummary(prompt.processes ?? [], t));
+            let notice: string;
+            let question = c.promptContinueAnyway;
+            if (prompt.reason === 'process-probe-failed') {
+              notice = t.confirmProbeFailedHint;
+            } else {
+              const procs = prompt.processes ?? [];
+              const details = formatProcessDetails(procs, t);
+              const managed =
+                parsed.command === 'use'
+                  ? procs.filter(
+                      (p) =>
+                        (parsed.restartApp && p.kind === 'codex-app') ||
+                        (parsed.restartDaemon && p.kind === 'codex-daemon'),
+                    )
+                  : [];
+              const unmanaged = procs.filter((p) => !managed.includes(p));
+              if (managed.length > 0 && unmanaged.length === 0) {
+                notice = c.runningManagedOnly(details, formatProcessSummary(managed, t));
+                question = c.promptStopAndSwitch;
+              } else if (managed.length > 0) {
+                notice = c.runningManagedMixed(
+                  details,
+                  formatProcessSummary(managed, t),
+                  formatProcessDetails(unmanaged, t),
+                );
+              } else {
+                notice = c.runningSessions(details);
+              }
+            }
             interactiveOutput.write(`${warning(GLYPH.warn, color)} ${notice}\n`);
-            return askYesNo({ input: stdin, output: interactiveOutput }, c.promptContinueAnyway, false);
+            return askYesNo({ input: stdin, output: interactiveOutput }, question, false);
           }
         : undefined;
 
@@ -244,7 +275,11 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
         if (parsed.json) {
           const jsonPayload = {
             ...result,
-            runningProcesses: result.runningProcesses.map(({ pid, kind }) => ({ pid, kind })),
+            runningProcesses: result.runningProcesses.map(({ pid, kind, host }) => ({
+              pid,
+              kind,
+              ...(host !== undefined ? { host } : {}),
+            })),
             ...(parsed.quota ? { quota: refreshed?.quota ?? null } : {}),
           };
           writeJson(stdout, jsonPayload);

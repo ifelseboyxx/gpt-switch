@@ -4,12 +4,11 @@ import { createCodexActiveStore, decodeMacosHexJsonIfNeeded } from '../codex/act
 import { canQueryQuota, readCodexQuota } from '../codex/quota.ts';
 import { CODEX_HOME_ENV, VAULT_KEYRING_SERVICE } from '../core/constants.ts';
 import { withFileLock } from '../core/file-lock.ts';
-import { normalizeAlias, sanitizeDiagnosticText } from '../core/guards.ts';
+import { normalizeAlias } from '../core/guards.ts';
 import { resolveLockPath, resolveSwitchHome } from '../core/paths.ts';
 import { decodeCodexCredentialOffline, deriveProfileId, formatCredentialIdentity } from '../core/token-codec.ts';
 import { deleteVaultSecret, readVaultSecret } from '../keyring/chunked.ts';
 import { detectRunningCodexProcesses } from '../process/detector.ts';
-import { restartCodexDaemon, restartDesktopAppGracefully } from '../process/restart.ts';
 import {
   findAccountByCredential,
   readAccountIndexSync,
@@ -35,7 +34,7 @@ import type {
   SwitchAccountResult,
   SwitcherServiceDeps,
 } from '../types.ts';
-import { AccountError, rethrowStoreError } from './account-error.ts';
+import { AccountError, rethrowStoreError, sessionChanged, withUnrecoveredProcesses } from './account-error.ts';
 import { createAddFlowHandlers } from './add-flow.ts';
 import {
   assertAliasAvailable,
@@ -45,9 +44,11 @@ import {
   checkUnsavedActiveGuard,
   chooseDefaultAlias,
   detectAndCheckProcessGuard,
+  isSameCredential,
   resolveSavedAccount,
   resolveSwitchTarget,
 } from './guards.ts';
+import { createProcessLifecycle } from './process-lifecycle.ts';
 import { refreshActiveQuota } from './quota-sync.ts';
 import {
   assertActiveUnchanged,
@@ -85,40 +86,7 @@ export function createAccountSwitcherService(deps: SwitcherServiceDeps): Account
   const vaultService = deps.vaultService ?? VAULT_KEYRING_SERVICE;
   const lockPath = resolveLockPath(switchHome);
   const detectProcesses = deps.detectProcesses ?? (() => detectRunningCodexProcesses({ platform, codexHome }));
-  const restartDesktop =
-    deps.restartDesktopApp ??
-    ((procs: readonly RunningProcessInfo[]) => restartDesktopAppGracefully(procs, { platform }));
-  const restartDaemon =
-    deps.restartDaemon ?? ((procs: readonly RunningProcessInfo[]) => restartCodexDaemon(procs, { codexHome, env }));
-
-  const runOptionalRestart = async (
-    target: 'app' | 'daemon',
-    running: readonly RunningProcessInfo[] | null,
-    options: SwitchAccountOptions,
-  ): Promise<{ readonly restarted: boolean; readonly reason?: string }> => {
-    const desktop = target === 'app';
-    const requested = desktop ? options.restartApp : options.restartDaemon;
-    if (!requested || running === null) return { restarted: false };
-    if (!running.some((p) => p.kind === `codex-${target}`)) {
-      const reason = desktop
-        ? 'No running desktop app detected. Open Codex manually.'
-        : 'No running Codex daemon detected.';
-      return { restarted: false, reason };
-    }
-    const execute = desktop ? restartDesktop : restartDaemon;
-    const fallback = desktop ? 'Restart Codex manually.' : 'Daemon restart failed.';
-    options.onPhase?.(`restarting-${target}`);
-    try {
-      const res = await execute(running);
-      if (res.restarted) return { restarted: true };
-      return { restarted: false, reason: sanitizeDiagnosticText(res.reason ?? '', fallback) };
-    } catch (err: unknown) {
-      return {
-        restarted: false,
-        reason: sanitizeDiagnosticText(err instanceof Error ? err.message : String(err), fallback),
-      };
-    }
-  };
+  const processLifecycle = createProcessLifecycle(deps, platform, codexHome, env);
 
   const readActive = async (): Promise<CodexActiveReadResult> => {
     try {
@@ -213,6 +181,7 @@ export function createAccountSwitcherService(deps: SwitcherServiceDeps): Account
     deleteActive,
     saveSecretIntoVaultLocked,
     detectProcesses,
+    processLifecycle,
   });
 
   return {
@@ -279,8 +248,8 @@ export function createAccountSwitcherService(deps: SwitcherServiceDeps): Account
         const nowIso = (options.now ?? (() => new Date()))().toISOString();
         let index = readAccountIndexSync(switchHome);
         const activeRead = await readActive();
-        const rawActive = activeRead.raw !== null && activeRead.raw.trim().length > 0 ? activeRead.raw : null;
-        const activeStatus = buildCurrentStatus(activeRead, activeStore.mode, index.accounts);
+        let rawActive = activeRead.raw !== null && activeRead.raw.trim().length > 0 ? activeRead.raw : null;
+        let activeStatus = buildCurrentStatus(activeRead, activeStore.mode, index.accounts);
 
         assertExpectedSession(activeStatus.credential, options.expectedActiveFingerprint);
         const target = resolveSwitchTarget(index, activeStatus.matchedAccount, query);
@@ -328,65 +297,100 @@ export function createAccountSwitcherService(deps: SwitcherServiceDeps): Account
         }
 
         const running = await detectAndCheckProcessGuard(detectProcesses, options, true);
-
-        let previousAccount = activeStatus.matchedAccount;
+        const stopState = await processLifecycle.stopBeforeWrite(running, options);
+        let previousAccount: AccountRecord | null;
         let autoSavedUnsavedAccount: AccountRecord | null = null;
-        if (
-          activeStatus.signedIn &&
-          activeStatus.unsaved &&
-          activeStatus.credential !== null &&
-          options.autoSaveUnsaved === true &&
-          rawActive !== null
-        ) {
-          options.onPhase?.('saving-unsaved', formatCredentialIdentity(activeStatus.credential));
-          const saved = await saveSecretIntoVaultLocked(rawActive, { now: options.now });
-          index = readAccountIndexSync(switchHome);
-          previousAccount = saved.account;
-          autoSavedUnsavedAccount = saved.account;
-        }
-
         let autoSavedPrevious = false;
-        if (
-          autoSavedUnsavedAccount === null &&
-          rawActive !== null &&
-          previousAccount !== null &&
-          activeStatus.credential !== null
-        ) {
-          assertVaultIdentityMatches(previousAccount, activeStatus.credential);
-          if (activeStatus.tokenDrifted) {
-            options.onPhase?.('syncing-previous', previousAccount.alias);
-            const synced = await syncDriftedTokenToVault({
-              switchHome,
-              activeStore,
-              keyring: deps.keyring,
-              vaultService,
-              index,
-              account: previousAccount,
-              credential: activeStatus.credential,
-              rawSecret: rawActive,
-              nowIso: (options.now ?? (() => new Date()))().toISOString(),
-            });
-            index = synced.index;
-            previousAccount = synced.account;
-            autoSavedPrevious = true;
+        let switchedTarget: AccountRecord;
+        let writtenLocation: CodexActiveLocation;
+        try {
+          if (stopState.stoppedAny) {
+            const postStopRead = await readActive();
+            const postStopRaw =
+              postStopRead.raw !== null && postStopRead.raw.trim().length > 0 ? postStopRead.raw : null;
+            const postStopStatus = buildCurrentStatus(postStopRead, activeStore.mode, index.accounts);
+            if (activeStatus.credential === null) {
+              if (!sameCanonicalCredential(postStopRaw, rawActive)) {
+                throw sessionChanged();
+              }
+            } else if (
+              postStopStatus.credential === null ||
+              !isSameCredential(activeStatus.credential, postStopStatus.credential)
+            ) {
+              throw sessionChanged();
+            }
+            rawActive = postStopRaw;
+            activeStatus = postStopStatus;
           }
+
+          previousAccount = activeStatus.matchedAccount;
+          if (
+            activeStatus.signedIn &&
+            activeStatus.unsaved &&
+            activeStatus.credential !== null &&
+            options.autoSaveUnsaved === true &&
+            rawActive !== null
+          ) {
+            options.onPhase?.('saving-unsaved', formatCredentialIdentity(activeStatus.credential));
+            const saved = await saveSecretIntoVaultLocked(rawActive, { now: options.now });
+            index = readAccountIndexSync(switchHome);
+            previousAccount = saved.account;
+            autoSavedUnsavedAccount = saved.account;
+          }
+
+          if (
+            autoSavedUnsavedAccount === null &&
+            rawActive !== null &&
+            previousAccount !== null &&
+            activeStatus.credential !== null
+          ) {
+            assertVaultIdentityMatches(previousAccount, activeStatus.credential);
+            if (activeStatus.tokenDrifted) {
+              options.onPhase?.('syncing-previous', previousAccount.alias);
+              const synced = await syncDriftedTokenToVault({
+                switchHome,
+                activeStore,
+                keyring: deps.keyring,
+                vaultService,
+                index,
+                account: previousAccount,
+                credential: activeStatus.credential,
+                rawSecret: rawActive,
+                nowIso: (options.now ?? (() => new Date()))().toISOString(),
+              });
+              index = synced.index;
+              previousAccount = synced.account;
+              autoSavedPrevious = true;
+            }
+          }
+
+          options.onPhase?.('writing-active', target.alias);
+          await verifyOutgoingSession(previousAccount, rawActive);
+          const committed = await commitSwitchCredentialAndIndex({
+            activeStore,
+            switchHome,
+            index,
+            target,
+            targetSecret,
+            rawActive,
+            previousAccount,
+            options,
+          });
+          switchedTarget = committed.switchedTarget;
+          writtenLocation = committed.writtenLocation;
+        } catch (err: unknown) {
+          if (stopState.stoppedAny) {
+            const unrecovered = await processLifecycle.recoverStopped(stopState, options);
+            throw withUnrecoveredProcesses(err, unrecovered);
+          }
+          throw err;
         }
 
-        options.onPhase?.('writing-active', target.alias);
-        await verifyOutgoingSession(previousAccount, rawActive);
-        const { switchedTarget, writtenLocation } = await commitSwitchCredentialAndIndex({
-          activeStore,
-          switchHome,
-          index,
-          target,
-          targetSecret,
-          rawActive,
-          previousAccount,
+        const { app: appOutcome, daemon: daemonOutcome } = await processLifecycle.startAfterCommit(
+          stopState,
+          running,
           options,
-        });
-
-        const daemonOutcome = await runOptionalRestart('daemon', running, options);
-        const appOutcome = await runOptionalRestart('app', running, options);
+        );
 
         return {
           target: switchedTarget,

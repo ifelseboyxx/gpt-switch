@@ -13,7 +13,7 @@ import type {
   SaveAccountResult,
   SwitchAccountOptions,
 } from '../types.ts';
-import { AccountError } from './account-error.ts';
+import { AccountError, sessionChanged, withUnrecoveredProcesses } from './account-error.ts';
 import {
   assertExpectedSession,
   buildCurrentStatus,
@@ -21,6 +21,7 @@ import {
   detectAndCheckProcessGuard,
   isSameCredential,
 } from './guards.ts';
+import type { ProcessLifecycleController } from './process-lifecycle.ts';
 import { sameCanonicalCredential, syncDriftedTokenToVault } from './switch-commit.ts';
 
 export interface AddFlowContext {
@@ -39,7 +40,14 @@ export interface AddFlowContext {
     previousAccountId?: string | null,
   ) => Promise<SaveAccountResult>;
   readonly detectProcesses: () => Promise<readonly RunningProcessInfo[]>;
+  readonly processLifecycle: ProcessLifecycleController;
 }
+
+const RESTART_STOPPED_DAEMON = {
+  stoppedAny: true,
+  app: { mode: 'skip' as const },
+  daemon: { mode: 'stopped' as const },
+};
 
 export function createAddFlowHandlers(ctx: AddFlowContext): {
   prepareAddAccount(options?: SwitchAccountOptions): Promise<PreparedAddSession>;
@@ -49,61 +57,90 @@ export function createAddFlowHandlers(ctx: AddFlowContext): {
   return {
     async prepareAddAccount(options: SwitchAccountOptions = {}): Promise<PreparedAddSession> {
       return withFileLock(ctx.lockPath, async () => {
-        const activeRead = await ctx.readActive();
-        const rawActive = activeRead.raw !== null && activeRead.raw.trim().length > 0 ? activeRead.raw : null;
+        let activeRead = await ctx.readActive();
+        let rawActive = activeRead.raw !== null && activeRead.raw.trim().length > 0 ? activeRead.raw : null;
         let index = readAccountIndexSync(ctx.switchHome);
-        const status = buildCurrentStatus(activeRead, ctx.activeStore.mode, index.accounts);
+        let status = buildCurrentStatus(activeRead, ctx.activeStore.mode, index.accounts);
 
         assertExpectedSession(status.credential, options.expectedActiveFingerprint);
-        await detectAndCheckProcessGuard(ctx.detectProcesses, options, false);
+        const running = await detectAndCheckProcessGuard(ctx.detectProcesses, options, false);
+        const stopOpts: SwitchAccountOptions = { ...options, restartApp: false };
+        const stopState = await ctx.processLifecycle.stopBeforeWrite(running, stopOpts);
 
-        let previousAccount = status.matchedAccount;
-        let autoSavedAccount: AccountRecord | null = null;
-        if (rawActive !== null && status.signedIn && status.unsaved && status.credential !== null) {
-          if (options.autoSaveUnsaved === true) {
-            const saved = await ctx.saveSecretIntoVaultLocked(rawActive, { now: options.now });
-            index = readAccountIndexSync(ctx.switchHome);
-            previousAccount = saved.account;
-            autoSavedAccount = saved.account;
-          } else {
-            await checkUnsavedActiveGuard(status.credential, options);
+        try {
+          if (stopState.stoppedAny) {
+            const postStopRead = await ctx.readActive();
+            const postStopRaw =
+              postStopRead.raw !== null && postStopRead.raw.trim().length > 0 ? postStopRead.raw : null;
+            const postStopStatus = buildCurrentStatus(postStopRead, ctx.activeStore.mode, index.accounts);
+            if (status.credential === null) {
+              if (!sameCanonicalCredential(postStopRaw, rawActive)) throw sessionChanged();
+            } else if (
+              postStopStatus.credential === null ||
+              !isSameCredential(status.credential, postStopStatus.credential)
+            ) {
+              throw sessionChanged();
+            }
+            activeRead = postStopRead;
+            rawActive = postStopRaw;
+            status = postStopStatus;
           }
-        }
 
-        const nowIso = (options.now ?? (() => new Date()))().toISOString();
-        if (
-          autoSavedAccount === null &&
-          rawActive !== null &&
-          previousAccount !== null &&
-          status.credential !== null &&
-          status.tokenDrifted
-        ) {
-          const synced = await syncDriftedTokenToVault({
-            switchHome: ctx.switchHome,
-            activeStore: ctx.activeStore,
-            keyring: ctx.keyring,
-            vaultService: ctx.vaultService,
-            index,
-            account: previousAccount,
-            credential: status.credential,
-            rawSecret: rawActive,
-            nowIso,
-          });
-          index = synced.index;
-          previousAccount = synced.account;
-        }
-        await ctx.verifyOutgoingSession(previousAccount, rawActive);
+          let previousAccount = status.matchedAccount;
+          let autoSavedAccount: AccountRecord | null = null;
+          if (rawActive !== null && status.signedIn && status.unsaved && status.credential !== null) {
+            if (options.autoSaveUnsaved === true) {
+              const saved = await ctx.saveSecretIntoVaultLocked(rawActive, { now: options.now });
+              index = readAccountIndexSync(ctx.switchHome);
+              previousAccount = saved.account;
+              autoSavedAccount = saved.account;
+            } else {
+              await checkUnsavedActiveGuard(status.credential, options);
+            }
+          }
 
-        if (activeRead.raw !== null) {
-          await ctx.deleteActive();
-        }
+          const nowIso = (options.now ?? (() => new Date()))().toISOString();
+          if (
+            autoSavedAccount === null &&
+            rawActive !== null &&
+            previousAccount !== null &&
+            status.credential !== null &&
+            status.tokenDrifted
+          ) {
+            const synced = await syncDriftedTokenToVault({
+              switchHome: ctx.switchHome,
+              activeStore: ctx.activeStore,
+              keyring: ctx.keyring,
+              vaultService: ctx.vaultService,
+              index,
+              account: previousAccount,
+              credential: status.credential,
+              rawSecret: rawActive,
+              nowIso,
+            });
+            index = synced.index;
+            previousAccount = synced.account;
+          }
+          await ctx.verifyOutgoingSession(previousAccount, rawActive);
 
-        return {
-          previousRawSecret: rawActive,
-          previousSummary: status.credential,
-          previousAccount,
-          autoSavedAccount,
-        };
+          if (activeRead.raw !== null) {
+            await ctx.deleteActive();
+          }
+
+          return {
+            previousRawSecret: rawActive,
+            previousSummary: status.credential,
+            previousAccount,
+            autoSavedAccount,
+            ...(stopState.daemon.mode === 'stopped' ? { stoppedDaemon: true } : {}),
+          };
+        } catch (err: unknown) {
+          if (stopState.stoppedAny) {
+            const unrecovered = await ctx.processLifecycle.recoverStopped(stopState, stopOpts);
+            throw withUnrecoveredProcesses(err, unrecovered);
+          }
+          throw err;
+        }
       });
     },
 
@@ -125,19 +162,39 @@ export function createAddFlowHandlers(ctx: AddFlowContext): {
             `Detected the same account (${formatCredentialIdentity(newSummary)}). Sign in with a different Codex account or workspace.`,
           );
         }
-        return ctx.saveSecretIntoVaultLocked(activeRead.raw, options, prepared.previousAccount?.id ?? null);
+        const saved = await ctx.saveSecretIntoVaultLocked(
+          activeRead.raw,
+          options,
+          prepared.previousAccount?.id ?? null,
+        );
+        if (prepared.stoppedDaemon === true) {
+          await ctx.processLifecycle.recoverStopped(RESTART_STOPPED_DAEMON, {});
+        }
+        return saved;
       });
     },
 
     async rollbackAddAccount(prepared: PreparedAddSession): Promise<boolean> {
       const previousRawSecret = prepared.previousRawSecret;
-      if (previousRawSecret === null || previousRawSecret.trim().length === 0) return false;
+      if (previousRawSecret === null || previousRawSecret.trim().length === 0) {
+        if (prepared.stoppedDaemon === true) {
+          await ctx.processLifecycle.recoverStopped(RESTART_STOPPED_DAEMON, {});
+        }
+        return false;
+      }
       return withFileLock(ctx.lockPath, async () => {
         const currentRead = await ctx.readActive();
         if (currentRead.raw !== null && currentRead.raw.trim().length > 0) {
-          return sameCanonicalCredential(currentRead.raw, previousRawSecret);
+          const matches = sameCanonicalCredential(currentRead.raw, previousRawSecret);
+          if (prepared.stoppedDaemon === true) {
+            await ctx.processLifecycle.recoverStopped(RESTART_STOPPED_DAEMON, {});
+          }
+          return matches;
         }
         await ctx.writeActive(previousRawSecret);
+        if (prepared.stoppedDaemon === true) {
+          await ctx.processLifecycle.recoverStopped(RESTART_STOPPED_DAEMON, {});
+        }
         return true;
       });
     },

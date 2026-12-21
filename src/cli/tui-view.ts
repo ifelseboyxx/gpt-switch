@@ -1,5 +1,6 @@
 import { APP_NAME, APP_VERSION } from '../core/constants.ts';
 import { stripTerminalControlChars } from '../core/guards.ts';
+import { analyzeRunningProcesses } from '../process/policy.ts';
 import type {
   AccountQuotaSnapshot,
   AccountRecord,
@@ -7,7 +8,7 @@ import type {
   ListAccountsResult,
   RunningProcessInfo,
 } from '../types.ts';
-import { getTuiMessages, type TuiMessages } from './i18n.ts';
+import { formatProcessSummary, getTuiMessages, type TuiMessages } from './i18n.ts';
 import { tuiLogoRows, type TerminalLogoMode } from './logo.ts';
 import { formatQuotaBadge, formatQuotaDetailLine } from './quota-format.ts';
 import { renderDrawer, renderFooter } from './tui-drawer.ts';
@@ -172,12 +173,17 @@ function renderActiveStrip(ctx: TuiRenderContext, available: number): string[] {
   if (state.mode.kind !== 'idle' || state.details) return lines;
   const quota = renderQuotaLine(ctx);
   if (quota !== null && lines.length < available) lines.push(`${r}  ${quota}`);
+  const guard = analyzeRunningProcesses(state.runningProcesses);
   if (
-    state.runningProcesses.some((p) => p.kind === 'codex-cli') &&
+    (guard.kind === 'blocked-sessions' || guard.kind === 'restartable-only') &&
     state.list.accounts.length > 0 &&
     state.toast?.tone !== 'warn'
   ) {
-    const notice = wrapText(`${GLYPH.warn} ${t.processRunning('Codex CLI')}`, cols - 3);
+    const foreground = state.runningProcesses.filter((p) => p.kind !== 'codex-daemon');
+    const procLabel = formatProcessSummary(foreground, t);
+    const body =
+      guard.kind === 'restartable-only' ? t.processRestartableNotice(procLabel) : t.processExitBeforeSwitch(procLabel);
+    const notice = wrapText(`${GLYPH.warn} ${body}`, cols - 3);
     if (lines.length + notice.length <= available) {
       lines.push(...notice.map((line) => `${r}  ${warning(line, color)}`));
     }

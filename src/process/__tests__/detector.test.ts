@@ -7,10 +7,19 @@ import { describe, it } from 'node:test';
 import {
   classifyProcessCommand,
   detectRunningCodexProcesses,
+  inspectProcessCommand,
   parsePosixPsOutput,
   parseWindowsTasklistOutput,
 } from '../detector.ts';
-import { restartCodexDaemon, restartDesktopAppGracefully } from '../restart.ts';
+import { analyzeRunningProcesses, formatProcessIdentifier } from '../policy.ts';
+import {
+  relaunchDesktopApp,
+  restartCodexDaemon,
+  restartDesktopAppGracefully,
+  startCodexDaemon,
+  stopCodexDaemon,
+  stopDesktopAppGracefully,
+} from '../restart.ts';
 
 void describe('process detector', () => {
   void it('classifies codex CLI and Codex desktop app while excluding gpt-switch and unrelated tools', () => {
@@ -21,10 +30,8 @@ void describe('process detector', () => {
     assert.equal(classifyProcessCommand('Codex.exe'), 'codex-app');
     assert.equal(classifyProcessCommand('C:\\Program Files\\Codex\\Codex.exe'), 'codex-app');
 
-    // Do not exclude codex when CLI arguments mention gpt-switch.
     assert.equal(classifyProcessCommand('/opt/homebrew/bin/codex --cwd /Users/dev/gpt-switch'), 'codex-cli');
 
-    // Exclude gpt-switch and wrappers.
     assert.equal(classifyProcessCommand('/usr/local/bin/gpt-switch use work'), null);
     assert.equal(classifyProcessCommand('gpt-switch.exe'), null);
     assert.equal(classifyProcessCommand('node /Users/dev/gpt-switch/dist/cli.mjs list'), null);
@@ -235,7 +242,6 @@ void describe('process detector', () => {
     assert.equal(psCommands[0]?.includes('CloseMainWindow()'), true);
     assert.equal(psCommands[0]?.includes('-Id 2048'), true);
 
-    // Reused PID with mismatched startedAt must not be signalled.
     psCommands.length = 0;
     let mismatchChecks = 0;
     await restartDesktopAppGracefully(
@@ -306,5 +312,178 @@ void describe('process detector', () => {
     assert.equal(failed.restarted, false);
     assert.match(failed.reason, /daemon error/);
     assert.equal(failed.reason.includes('rt_leak_canary'), false);
+  });
+
+  void it('detects IDE extension codex binaries, host labels, bundled Codex.app helper, and leading global flags', () => {
+    const cursorCmd =
+      '/Users/Jane Doe/.cursor/extensions/openai.chatgpt-26.908.40401-darwin-arm64/bin/macos-aarch64/codex -c features.code_mode_host=true app-server --analytics-default-enabled';
+    assert.deepEqual(inspectProcessCommand(cursorCmd), {
+      kind: 'codex-ide',
+      host: 'Cursor',
+      command: '/Users/Jane Doe/.cursor/extensions/openai.chatgpt-26.908.40401-darwin-arm64/bin/macos-aarch64/codex',
+    });
+    assert.deepEqual(
+      inspectProcessCommand(
+        '/Users/dev/.vscode/extensions/openai.chatgpt-1.0.0-darwin-arm64/bin/macos-aarch64/codex app-server',
+      ),
+      {
+        kind: 'codex-ide',
+        host: 'VS Code',
+        command: '/Users/dev/.vscode/extensions/openai.chatgpt-1.0.0-darwin-arm64/bin/macos-aarch64/codex',
+      },
+    );
+    assert.equal(
+      inspectProcessCommand('/home/dev/.vscode-server/extensions/openai.chatgpt-1.0/bin/codex app-server')?.host,
+      'VS Code',
+    );
+    assert.equal(
+      inspectProcessCommand('/Users/dev/.vscode-insiders/extensions/openai.chatgpt-1.0/bin/codex app-server')?.host,
+      'VS Code',
+    );
+    assert.equal(
+      inspectProcessCommand('/Users/dev/.windsurf/extensions/openai.chatgpt-1.0/bin/codex app-server')?.host,
+      'Windsurf',
+    );
+    assert.equal(
+      inspectProcessCommand('/Users/dev/.antigravity/extensions/openai.chatgpt-1.0/bin/codex app-server')?.host,
+      'Antigravity',
+    );
+    const unknownIde = inspectProcessCommand('/Users/dev/.other/extensions/openai.chatgpt-1.0/bin/codex app-server');
+    assert.deepEqual(unknownIde, {
+      kind: 'codex-ide',
+      command: '/Users/dev/.other/extensions/openai.chatgpt-1.0/bin/codex',
+    });
+
+    assert.equal(
+      classifyProcessCommand('/Applications/Codex.app/Contents/Resources/codex app-server --analytics-default-enabled'),
+      'codex-app',
+    );
+    assert.equal(
+      classifyProcessCommand('/Users/Jane Doe/Applications/Codex.app/Contents/Resources/bin/codex -c a=b app-server'),
+      'codex-app',
+    );
+    assert.equal(classifyProcessCommand('node /Applications/Codex.app/Contents/Resources/codex'), null);
+    assert.equal(
+      classifyProcessCommand('/usr/bin/node /Users/dev/.cursor/extensions/openai.chatgpt-1.0/bin/codex'),
+      null,
+    );
+    assert.equal(
+      classifyProcessCommand(
+        '/usr/bin/env CODEX_BIN=/Users/dev/.cursor/extensions/openai.chatgpt-1.0/bin/codex app-server',
+      ),
+      null,
+    );
+    assert.equal(
+      classifyProcessCommand(
+        '/opt/homebrew/bin/codex --cwd=/Users/dev/.cursor/extensions/openai.chatgpt-1.0/bin/codex',
+      ),
+      'codex-cli',
+    );
+
+    assert.equal(
+      classifyProcessCommand(
+        '/opt/homebrew/bin/codex -c features.code_mode_host=true --profile work -m o3 app-server --managed-daemon',
+      ),
+      'codex-daemon',
+    );
+    assert.equal(
+      classifyProcessCommand('/opt/homebrew/bin/codex --config=a=b -C /tmp app-server daemon pid-update-loop'),
+      null,
+    );
+    assert.equal(classifyProcessCommand('/opt/homebrew/bin/codex --cd /tmp app-server daemon stop'), null);
+    assert.equal(classifyProcessCommand('/opt/homebrew/bin/codex -p dev app-server daemon start'), null);
+    assert.equal(classifyProcessCommand('/opt/homebrew/bin/codex -m o3 app-server daemon restart'), null);
+    assert.equal(
+      classifyProcessCommand('/opt/homebrew/bin/codex -c features.code_mode_host=true app-server --listen stdio://'),
+      'codex-cli',
+    );
+
+    const parsed = parsePosixPsOutput(
+      [
+        `  501 Sun Dec 13 01:00:00 2026 ${cursorCmd}`,
+        '  502 Sun Dec 13 01:00:05 2026 /Applications/Codex.app/Contents/Resources/codex app-server',
+      ].join('\n'),
+      999,
+    );
+    assert.deepEqual(
+      parsed.map((p) => [p.pid, p.kind, p.host, formatProcessIdentifier(p)]),
+      [
+        [501, 'codex-ide', 'Cursor', 'codex-ide [Cursor] (pid 501)'],
+        [502, 'codex-app', undefined, 'codex-app (pid 502)'],
+      ],
+    );
+    assert.equal(analyzeRunningProcesses(parsed).kind, 'blocked-sessions');
+    assert.equal(analyzeRunningProcesses([parsed[1]!]).kind, 'restartable-only');
+    assert.equal(analyzeRunningProcesses([], true).kind, 'probe-failed');
+    assert.equal(analyzeRunningProcesses([]).kind, 'clear');
+  });
+
+  void it('supports two-phase desktop stop/relaunch and daemon stop/start lifecycle helpers', async () => {
+    const cmds: Array<{ cmd: string; args: readonly string[] }> = [];
+    const stopped = await stopDesktopAppGracefully(
+      [{ pid: 200, kind: 'codex-app', command: '/Applications/Codex.app/Contents/MacOS/Codex' }],
+      {
+        platform: 'darwin',
+        waitMs: 120,
+        detectProcesses: () => Promise.resolve([]),
+        runCommand: (cmd, args) => {
+          cmds.push({ cmd, args });
+          return Promise.resolve({ code: 0, stdout: '', stderr: '' });
+        },
+      },
+    );
+    assert.equal(stopped.stopped, true);
+    const relaunched = await relaunchDesktopApp({
+      platform: 'darwin',
+      runCommand: (cmd, args) => {
+        cmds.push({ cmd, args });
+        return Promise.resolve({ code: 0, stdout: '', stderr: '' });
+      },
+    });
+    assert.equal(relaunched.restarted, true);
+    assert.deepEqual(cmds, [
+      { cmd: 'osascript', args: ['-e', 'tell application "Codex" to quit'] },
+      { cmd: 'open', args: ['-a', 'Codex'] },
+    ]);
+
+    const linuxReopen = await relaunchDesktopApp({ platform: 'linux' });
+    assert.equal(linuxReopen.restarted, false);
+    assert.match(linuxReopen.reason, /reopen/i);
+
+    const daemonCalls: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv | undefined }> = [];
+    const daemonRun = (_cmd: string, args: readonly string[], opts?: { readonly env?: NodeJS.ProcessEnv }) => {
+      daemonCalls.push({ args, env: opts?.env });
+      return Promise.resolve({ code: 0, stdout: '', stderr: '' });
+    };
+    const dStop = await stopCodexDaemon([{ pid: 300, kind: 'codex-daemon', command: 'codex' }], {
+      codexHome: '/tmp/home-a',
+      env: { PATH: '/usr/bin', OPENAI_API_KEY: 'sk-secret-value-1234567890' },
+      runCommand: daemonRun,
+      detectProcesses: () => Promise.resolve([]),
+    });
+    assert.equal(dStop.stopped, true);
+    const dStart = await startCodexDaemon({
+      codexHome: '/tmp/home-a',
+      env: { PATH: '/usr/bin', OPENAI_API_KEY: 'sk-secret-value-1234567890' },
+      runCommand: daemonRun,
+    });
+    assert.equal(dStart.restarted, true);
+    assert.deepEqual(
+      daemonCalls.map((c) => c.args),
+      [
+        ['app-server', 'daemon', 'stop'],
+        ['app-server', 'daemon', 'start'],
+      ],
+    );
+    assert.equal(daemonCalls[0]?.env?.CODEX_HOME, '/tmp/home-a');
+    assert.equal(daemonCalls[0]?.env?.OPENAI_API_KEY, undefined);
+
+    const dStopFail = await stopCodexDaemon([{ pid: 300, kind: 'codex-daemon', command: 'codex' }], {
+      codexHome: '/tmp/home-a',
+      runCommand: () => Promise.resolve({ code: 1, stdout: '', stderr: 'stop failed rt_canary_1234567890abcdef' }),
+    });
+    assert.equal(dStopFail.stopped, false);
+    assert.match(dStopFail.reason ?? '', /Failed to stop Codex daemon/);
+    assert.equal(dStopFail.reason?.includes('rt_canary'), false);
   });
 });

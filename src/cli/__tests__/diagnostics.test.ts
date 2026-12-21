@@ -122,6 +122,8 @@ void describe('CLI diagnostics', () => {
       { code: 'ambiguous-email', query: 'alice@example.com', count: 2 },
       { code: 'process-probe', detail: 'ps failed' },
       { code: 'process-running', detail: 'codex-cli (pid 12)' },
+      { code: 'process-stop-failed', target: 'app', detail: 'timed out' },
+      { code: 'process-stop-failed', target: 'daemon', detail: 'socket busy' },
       { code: 'unsaved', detail: 'alice@example.com' },
       { code: 'ephemeral-store', detail: 'ephemeral mode active' },
       { code: 'unsupported-store', detail: 'windows keyring unsupported' },
@@ -149,6 +151,18 @@ void describe('CLI diagnostics', () => {
     assert.match(formatDiagnostic(new AliasValidationError('empty', 'empty'), 'fb', 'zh'), /不能为空/);
     assert.match(formatDiagnostic(new AliasValidationError('length', 'too long'), 'fb', 'zh'), /64/);
     assert.match(formatDiagnostic(new AliasValidationError('characters', 'bad'), 'fb', 'zh'), /英文字母或数字/);
+
+    const unrecoveredZh = formatDiagnostic(
+      new AccountError(
+        { code: 'process-stop-failed', target: 'daemon', detail: 'timed out' },
+        'Failed to stop Codex daemon.',
+        undefined,
+        ['app'],
+      ),
+      'fb',
+      'zh',
+    );
+    assert.match(unrecoveredZh, /Codex\.app 已关闭且无法自动重开/);
   });
 
   void it('sanitizes raw JWTs, refresh tokens, API keys, and ANSI escapes from system errors', () => {

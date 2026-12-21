@@ -28,6 +28,7 @@ interface Session {
   readonly nextFrame: () => Promise<string>;
   readonly openDesktop: () => void;
   readonly openCli: () => void;
+  readonly openIde: () => void;
   readonly clearProcesses: () => void;
   readonly quit: (key?: string) => Promise<number>;
 }
@@ -69,6 +70,9 @@ async function withSession(check: (session: Session) => Promise<void>): Promise<
       },
       openCli() {
         runningProcesses = [{ kind: 'codex-cli', pid: 456, command: 'codex' }];
+      },
+      openIde() {
+        runningProcesses = [{ kind: 'codex-ide', host: 'Cursor', pid: 789, command: 'codex' }];
       },
       clearProcesses() {
         runningProcesses = [];
@@ -159,8 +163,8 @@ void describe('Interactive TUI session workflows', () => {
       assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'first');
     }));
 
-  void it('protects unsaved sessions and running Codex.app/CLI processes with confirmation drawers', () =>
-    withSession(async ({ signIn, service, start, press, openDesktop, openCli, clearProcesses, quit }) => {
+  void it('protects unsaved sessions and running Codex.app/CLI/IDE processes with re-check and force drawers', () =>
+    withSession(async ({ signIn, service, start, press, openDesktop, openCli, openIde, clearProcesses, quit }) => {
       await signIn('work');
       await service.saveCurrentAccount({ alias: 'work' });
       await signIn('unsaved');
@@ -180,10 +184,11 @@ void describe('Interactive TUI session workflows', () => {
       await start();
       await press('1');
       const appPrompt = await press('\r');
-      assert.match(appPrompt, /Codex\.app is running/);
-      assert.match(appPrompt, /Switch & restart App/);
-      const switchedOnly = await press('s');
-      assert.doesNotMatch(switchedOnly, /Reopen Codex manually/);
+      assert.match(appPrompt, /Codex\.app \(pid 123\)/);
+      assert.match(appPrompt, /\[Enter\] Close App & switch/);
+      assert.match(appPrompt, /\[f\] Force switch/);
+      const forcedOnly = await press('f');
+      assert.doesNotMatch(forcedOnly, /Reopen Codex manually/);
       await press('3');
       await press('\r');
       const appSwitched = await press('\r');
@@ -191,14 +196,27 @@ void describe('Interactive TUI session workflows', () => {
       assert.match(appSwitched, /Reopen Codex manually/);
       assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'personal');
 
-      openCli();
+      openIde();
       await press('1');
-      const cliPrompt = await press('\r');
-      assert.match(cliPrompt, /Codex CLI is running/);
-      assert.match(cliPrompt, /\[Enter\] Switch only/);
-      await press('\u001b');
+      const idePrompt = await press('\r');
+      assert.match(idePrompt, /Cursor Codex \(pid 789\)/);
+      assert.match(idePrompt, /\[Enter\] Re-check/);
+      assert.match(idePrompt, /\[f\] Force switch/);
+      assert.match(await press('\r'), /Cursor Codex \(pid 789\)/);
       assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'personal');
       clearProcesses();
+      assert.match(await press('\r'), /Switched personal -> work/);
+      assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'work');
+
+      openCli();
+      const addPrompt = await press('a');
+      assert.match(addPrompt, /Codex CLI \(pid 456\)/);
+      assert.match(addPrompt, /\[Enter\] Re-check/);
+      assert.match(addPrompt, /\[f\] Continue anyway/);
+      assert.match(await press('\r'), /Codex CLI \(pid 456\)/);
+      clearProcesses();
+      assert.match(await press('\r'), /2\/3/);
+      await press('\u001b');
     }));
 
   void it('runs 3-step guided add and handles Esc rollback vs keeping a new login', () =>
@@ -366,4 +384,90 @@ void describe('Account context and reversible actions', () => {
       assert.doesNotMatch(frame, /额度\s+5h 62%/);
       assert.match(frame, /second[^\n]*62%/);
     }));
+
+  void it('skips stale restart warnings when App/daemon exits before Enter and stops lone daemon on add', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gpt-switch-tui-twophase-'));
+    try {
+      const codexHome = path.join(root, 'codex');
+      const switchHome = path.join(root, 'switch');
+      fs.mkdirSync(codexHome, { recursive: true });
+      const keyring = createMemoryKeyring();
+      const activeStore = createCodexActiveStore({ codexHome, mode: 'file', keyring, platform: 'darwin' });
+      const events: string[] = [];
+      let procs: readonly RunningProcessInfo[] = [
+        { kind: 'codex-app', pid: 10, command: 'Codex' },
+        { kind: 'codex-daemon', pid: 20, command: 'codex' },
+      ];
+      let stopDaemonOk = true;
+      const service = createAccountSwitcherService({
+        keyring,
+        activeStore,
+        codexHome,
+        switchHome,
+        platform: 'darwin',
+        detectProcesses: () => Promise.resolve(procs),
+        stopDesktopApp: () => {
+          events.push('stop-app');
+          return Promise.resolve({ stopped: true });
+        },
+        relaunchDesktopApp: () => {
+          events.push('relaunch-app');
+          return Promise.resolve({ restarted: true });
+        },
+        stopDaemon: () => {
+          events.push('stop-daemon');
+          return Promise.resolve(stopDaemonOk ? { stopped: true } : { stopped: false, reason: 'stop hung' });
+        },
+        startDaemon: () => {
+          events.push('start-daemon');
+          return Promise.resolve({ restarted: true });
+        },
+      });
+      await activeStore.write(makeTestChatGptSecret('first@example.com', { accountId: 'ws-1' }));
+      await service.saveCurrentAccount({ alias: 'first' });
+      await activeStore.write(makeTestChatGptSecret('second@example.com', { accountId: 'ws-2' }));
+      await service.saveCurrentAccount({ alias: 'second' });
+
+      const { input, output, stdin, stdout } = makeFakeTtyStreams();
+      let frame = '';
+      output.on('data', (c: Buffer) => {
+        frame = c.toString('utf8');
+      });
+      const session = runInteractiveTui(service, { stdin, stdout, color: false, locale: 'en' });
+      const press = async (key: string) => {
+        input.write(key);
+        await setImmediate();
+        return frame;
+      };
+      try {
+        await setImmediate();
+        await press('1');
+        assert.match(await press('\r'), /Close App\/daemon & switch/);
+        procs = [];
+        const switched = await press('\r');
+        assert.match(switched, /✓ Switched second -> first/);
+        assert.doesNotMatch(switched, /No running|Open Codex manually|!/);
+        assert.deepEqual(events, []);
+
+        procs = [{ kind: 'codex-daemon', pid: 20, command: 'codex' }];
+        stopDaemonOk = false;
+        const addFailed = await press('a');
+        assert.match(addFailed, /stop hung/);
+        assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'first');
+
+        stopDaemonOk = true;
+        events.length = 0;
+        const waiting = await press('a');
+        assert.match(waiting, /2\/3/);
+        assert.deepEqual(events, ['stop-daemon']);
+        assert.match(await press('\u001b'), /restored "first"/i);
+        assert.deepEqual(events, ['stop-daemon', 'start-daemon']);
+      } finally {
+        input.write('\u0003');
+        await session;
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
