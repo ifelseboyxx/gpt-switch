@@ -80,8 +80,8 @@ irm https://raw.githubusercontent.com/ifelseboyxx/gpt-switch/main/scripts/instal
 Choose one command to install the package from the GitHub release.
 
 ```sh
-npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.4.0/gpt-switch-0.4.0.tgz
-pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.4.0/gpt-switch-0.4.0.tgz
+npm install -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.5.0/gpt-switch-0.5.0.tgz
+pnpm add -g https://github.com/ifelseboyxx/gpt-switch/releases/download/v0.5.0/gpt-switch-0.5.0.tgz
 ```
 
 ### Upgrade
@@ -132,7 +132,7 @@ Use the command matching how you installed `gpt-switch`, then verify with `gpt-s
    gpt-switch -
    ```
 
-   In a script, use `gpt-switch use work --restart-daemon` to stop a lone managed daemon before writing credentials and start it again after switching (aborts before writing if stopping fails or if a CLI/IDE session is running; add `--force` only to override guards or stop failures). If starting fails after the write, the new login stays active. Run `codex app-server daemon restart` to retry.
+   When a managed `codex-daemon` is running, `use`, `-`, `logout`, `add`, and `remove --logout` automatically stop it before changing credentials and start it again after (aborts before writing if stopping fails or if a CLI/IDE session is running; pass `--no-restart-daemon` to opt out, which requires `--force` in non-TTY runs while the daemon is running, `--restart-daemon` to explicitly request daemon restart and warn if none is running, or `--force` to override guards/stop failures). If starting fails after the write, the new login stays active. Run `codex app-server daemon restart` to retry.
 
 5. Check keyring health, Codex store configuration, and vault integrity.
 
@@ -147,19 +147,19 @@ Use the command matching how you installed `gpt-switch`, then verify with `gpt-s
 | Action | Keys and behavior |
 | --- | --- |
 | Switch | Select an account with the arrows or a number and press Enter. If only the managed daemon is running, the picker stops it before writing credentials and starts it again after switching. |
-| With CLI or IDE extensions open | The picker lists each running session with its PID (including Cursor, VS Code, Windsurf, and Antigravity Codex extensions). Exit those sessions first, then press Enter to re-check and continue. Press `f` to force-switch anyway, or Esc to cancel. |
+| With CLI or IDE extensions open | The picker lists each running session with its PID (including Cursor, VS Code, Windsurf, and Antigravity Codex extensions). Exit those sessions first, then press Enter to re-check and continue. Press `f` to force-switch (still restarting any running managed daemon), or Esc to cancel. |
 | With only Codex.app open | Press Enter to close `Codex.app` (and any managed daemon) before writing credentials and reopen it after switching, `r` to re-check, `f` to force-switch, or Esc to cancel. |
 | Switch back | Press `u`. Like `gpt-switch -`, this selects the other account if two are saved and there is no previous switch. |
 | Refresh quota | Press `g` to refresh the **active login** online via Codex. Press Esc to cancel a refresh in progress. |
 | Inspect | Press `i` for the selected identity and current storage location. Press `i` or Esc to close. |
 | Refresh | Press Enter on the active account to reread the login, or sync a refreshed credential when prompted. |
-| Manage backups | Press `a` to add, `s` to save, `r` to rename, or `d` to review a removal. Only `y` removes the backup. The active login stays signed in. |
+| Manage backups | Press `a` to add, `s` to save, `r` to rename (pre-filled; Ctrl+U clears), or `d` to review a removal. Press `y` to remove only the backup (active login stays signed in), or `x` on the active account to remove and sign out. |
 
 Outside the picker, `gpt-switch quota` refreshes the active login, and `gpt-switch current --quota` or `gpt-switch use <target> --quota` refreshes it along with the command. If the refresh after `use` fails, the switch still stands.
 
 Percentages show what remains. Times are local. Only the windows returned by Codex appear, such as `5h` and `7d`. The refresh requests `account/rateLimits/read` through the official [App Server](https://learn.chatgpt.com/docs/app-server). Codex may also check workspaces and plugins at startup. A saved account keeps its latest snapshot in `accounts.json` (percentages and reset times only, no credentials), so the picker, `list`, and `current` show the last result and its age offline. A window past its reset time shows 100%. The tool never polls or opens inactive backups for this check. It drops a result if the login changes during the refresh or it cannot verify the user and workspace. API key logins have no quota action. You can also run `/status` in a new Codex session.
 
-When switching or signing out interactively with an unsaved login, press Enter to save first or Esc to cancel. Discarding an unsaved login requires the explicit `--discard-unsaved` command flag.
+When switching, adding, or signing out interactively with an unsaved login, press Enter (`s`) to save first, `d` to discard and proceed, or Esc (`c`) to cancel. In non-interactive commands, pass `--discard-unsaved` to discard an unsaved login.
 
 ## Commands
 
@@ -173,7 +173,7 @@ When switching or signing out interactively with an unsaved login, press Enter t
 | `gpt-switch list` | `ls` | List saved accounts and mark the active session. |
 | `gpt-switch current` | `whoami`, `status` | Show active session identity, Codex store mode, storage location, and drift state. |
 | `gpt-switch rename <query> <new-alias>` | `mv` | Rename a saved alias in `accounts.json` without changing keyring secrets. |
-| `gpt-switch remove <query>` | `rm`, `delete` | Delete a saved account from `gpt-switch-vault` and `accounts.json`. Does not log out the active slot. |
+| `gpt-switch remove <query>` | `rm`, `delete` | Delete a saved account from `gpt-switch-vault` and `accounts.json`. Add `--logout` to also sign out if it is active. |
 | `gpt-switch logout` | none | Sync or guard the active session, then clear the active Codex credential slot. |
 | `gpt-switch doctor` | none | Verify Node.js version, OS keyring, Codex store, `accounts.json`, vault integrity, and running processes. |
 
@@ -183,12 +183,14 @@ When switching or signing out interactively with an unsaved login, press Enter t
 
 | Flag | Commands | Effect |
 | --- | --- | --- |
-| `-l, --lang <en\|zh>` | All | Set CLI and TUI language to English or Simplified Chinese. |
+| `-l, --lang <en\|zh>` | All | Set CLI and TUI language to English or Simplified Chinese (auto-detected from `LC_ALL`/`LC_MESSAGES`/`LANG`, default `en`). |
 | `-a, --alias <name>` | `save`, `add` | Assign an explicit alias (1 to 64 chars, starts with alphanumeric, allows `.`, `_`, `@`, `+`, `-`). |
 | `-f, --force` | `use`, `add`, `logout`, `remove` | Bypass the process guard or skip the interactive removal prompt. |
+| `--logout` | `remove` | Also clear the active Codex credential slot when removing the active account. |
 | `--discard-unsaved` | `use`, `add`, `logout` | Proceed without saving an active session that is not yet in `gpt-switch-vault`. |
 | `--restart-app` | `use` | Stop a running Codex desktop app gracefully before writing credentials and relaunch it on macOS after switching (no `SIGKILL`). |
-| `--restart-daemon` | `use` | Stop a running Codex managed `app-server` daemon before writing credentials and start it again after switching. |
+| `--restart-daemon` | `use`, `logout`, `add`, `remove --logout` | Explicitly stop and restart the Codex managed `app-server` daemon, warning if none is running (already automatic when running by default). |
+| `--no-restart-daemon` | `use`, `logout`, `add`, `remove --logout` | Skip automatically stopping and restarting the Codex managed `app-server` daemon (non-TTY runs still require `--force` while the daemon is running). |
 | `--json` | Subcommands | Write sanitized JSON to stdout. `add` still requires a terminal and sends prompts to stderr. |
 | `--no-color` | All | Disable ANSI colors and the terminal logo. |
 
@@ -231,9 +233,9 @@ File mode can update the target of an `auth.json` symlink. Operations that remov
 
 Every switch runs inside an exclusive `.lock` and follows these checks:
 
-1. Checks for running Codex processes, including Codex CLI terminals, IDE extensions (Cursor, VS Code, Windsurf, and Antigravity), `Codex.app`, and the managed daemon for `$CODEX_HOME`. If only the managed daemon is running, the picker stops it before writing credentials and starts it again after switching (including when adding an account). If a CLI or IDE session is running, the picker lists each PID and defaults Enter to re-checking so you can exit those sessions first. In scripts, `use --restart-daemon` (or `--restart-app`) proceeds without `--force` when those flags cover all running processes; otherwise `use` requires confirmation or `--force`.
-2. Blocks switching away from an unsaved active login unless you save it or pass `--discard-unsaved`.
-3. With `--restart-app` or `--restart-daemon`, stops `Codex.app` and the managed daemon before syncing outgoing tokens or writing the new credential (`osascript` quit and `SIGTERM` on macOS, `SIGTERM` on Linux, `CloseMainWindow()` on Windows, `codex app-server daemon stop` for the daemon, no `SIGKILL`). If stopping fails without `--force`, the switch aborts before touching the active credential slot.
+1. Checks for running Codex processes, including Codex CLI terminals, IDE extensions (Cursor, VS Code, Windsurf, and Antigravity), `Codex.app`, and the managed daemon for `$CODEX_HOME`. If only the managed daemon is running, both the picker and CLI (`use`, `-`, `logout`, `add`, `remove --logout`) automatically stop it before writing credentials and start it again after unless `--no-restart-daemon` is passed. If a CLI or IDE session is running, the picker lists each PID and defaults Enter to re-checking so you can exit those sessions first. In scripts, `use` (and `use --restart-app`) proceeds without `--force` when managed flags cover all running processes; otherwise it requires confirmation or `--force`.
+2. Blocks switching away from an unsaved active login unless you save it, choose discard interactively, or pass `--discard-unsaved`.
+3. Stops the managed daemon by default (unless `--no-restart-daemon`), and `Codex.app` with `--restart-app`, before syncing outgoing tokens or writing the new credential (`osascript` quit and `SIGTERM` on macOS, `SIGTERM` on Linux, `CloseMainWindow()` on Windows, `codex app-server daemon stop` for the daemon, no `SIGKILL`). If stopping fails without `--force`, the switch aborts before touching the active credential slot.
 4. Auto-syncs refreshed `refresh_token` and `access_token` payloads back to `gpt-switch-vault` when the active session's `payloadFingerprint` has drifted since the last save, including any final refresh written while the desktop app or daemon exited.
 5. Verifies the target credential in `gpt-switch-vault` before writing, then reads back the active slot and checks its SHA-256 `payloadFingerprint`.
 6. Rolls back to the previous credential if write verification or index persistence fails, while leaving any concurrent third-party `codex login` intact.

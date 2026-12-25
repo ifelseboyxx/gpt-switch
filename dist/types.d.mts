@@ -128,15 +128,18 @@ export interface SaveAccountResult {
 	readonly account: AccountRecord;
 	readonly created: boolean;
 	readonly updated: boolean;
+	readonly daemonRestarted?: boolean;
+	readonly daemonRestartReason?: string;
 }
 export type SwitchProgressPhase = "checking" | "stopping-app" | "stopping-daemon" | "saving-unsaved" | "syncing-previous" | "writing-active" | "verifying" | "restarting-app" | "restarting-daemon";
+export type ProcessRestartPolicy = boolean | "if-running";
 export interface SwitchAccountOptions {
 	readonly expectedActiveFingerprint?: string | null;
 	readonly force?: boolean;
 	readonly discardUnsaved?: boolean;
 	readonly autoSaveUnsaved?: boolean;
-	readonly restartApp?: boolean;
-	readonly restartDaemon?: boolean;
+	readonly restartApp?: ProcessRestartPolicy;
+	readonly restartDaemon?: ProcessRestartPolicy;
 	readonly ignoreMissingRestartTargets?: boolean;
 	readonly now?: () => Date;
 	readonly confirmProceed?: (warning: SwitchGuardPrompt) => Promise<boolean>;
@@ -167,14 +170,32 @@ export interface RenameAccountResult {
 	readonly account: AccountRecord;
 	readonly previousAlias: string;
 }
+export interface RemoveAccountOptions {
+	readonly expectedActiveFingerprint?: string | null;
+	readonly logout?: boolean;
+	readonly force?: boolean;
+	readonly restartDaemon?: ProcessRestartPolicy;
+	readonly ignoreMissingRestartTargets?: boolean;
+	readonly confirmProceed?: SwitchAccountOptions["confirmProceed"];
+	readonly onPhase?: SwitchAccountOptions["onPhase"];
+}
 export interface RemoveAccountResult {
 	readonly removed: AccountRecord;
 	readonly wasActive: boolean;
 	readonly vaultDeleted: boolean;
+	readonly loggedOut?: boolean;
+	readonly runningProcesses?: readonly RunningProcessInfo[];
+	readonly processProbeFailed?: true;
+	readonly daemonRestarted?: boolean;
+	readonly daemonRestartReason?: string;
 }
 export interface LogoutResult {
 	readonly cleared: boolean;
 	readonly autoSavedAccount: AccountRecord | null;
+	readonly runningProcesses?: readonly RunningProcessInfo[];
+	readonly processProbeFailed?: true;
+	readonly daemonRestarted?: boolean;
+	readonly daemonRestartReason?: string;
 }
 export type DoctorSeverity = "ok" | "warn" | "fail";
 export interface DoctorCheck {
@@ -293,6 +314,7 @@ export interface PreparedAddSession {
 	readonly previousAccount: AccountRecord | null;
 	readonly autoSavedAccount?: AccountRecord | null;
 	readonly stoppedDaemon?: boolean;
+	readonly daemonStopReason?: string;
 }
 export interface AccountSwitcherService {
 	readonly codexHome: string;
@@ -309,7 +331,7 @@ export interface AccountSwitcherService {
 	saveCurrentAccount(options?: SaveAccountOptions): Promise<SaveAccountResult>;
 	switchAccount(query: string, options?: SwitchAccountOptions): Promise<SwitchAccountResult>;
 	renameAccount(query: string, newAlias: string): Promise<RenameAccountResult>;
-	removeAccount(query: string): Promise<RemoveAccountResult>;
+	removeAccount(query: string, options?: RemoveAccountOptions): Promise<RemoveAccountResult>;
 	logoutActiveAccount(options?: SwitchAccountOptions): Promise<LogoutResult>;
 	prepareAddAccount(options?: SwitchAccountOptions): Promise<PreparedAddSession>;
 	completeAddAccount(prepared: PreparedAddSession, options?: SaveAccountOptions): Promise<SaveAccountResult>;
@@ -324,6 +346,7 @@ export interface DoctorDeps {
 	readonly env?: NodeJS.ProcessEnv;
 	readonly platform?: NodeJS.Platform;
 	readonly nodeVersion?: string;
+	readonly locale?: CliLocale;
 	readonly detectProcesses?: () => Promise<readonly RunningProcessInfo[]>;
 }
 export type CliCommand = "tui" | "list" | "current" | "save" | "add" | "use" | "rename" | "remove" | "logout" | "quota" | "doctor" | "help" | "version";
@@ -336,6 +359,8 @@ export interface ParsedCliArgs {
 	readonly discardUnsaved: boolean;
 	readonly restartApp: boolean;
 	readonly restartDaemon: boolean;
+	readonly noRestartDaemon: boolean;
+	readonly logout: boolean;
 	readonly quota: boolean;
 	readonly noColor: boolean;
 	readonly alias?: string;
@@ -368,6 +393,7 @@ export type AccountIssue = {
 	readonly code: "process-running";
 	readonly detail: string;
 	readonly canRestartDaemon?: boolean;
+	readonly daemonOptOut?: boolean;
 } | {
 	readonly code: "process-stop-failed";
 	readonly target: "app" | "daemon";

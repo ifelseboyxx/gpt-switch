@@ -15,6 +15,7 @@ import type {
   CodexStoreMode,
   CurrentStatus,
   DecodedCodexCredential,
+  ProcessRestartPolicy,
   RunningProcessInfo,
   SwitchAccountOptions,
   SwitchGuardPrompt,
@@ -158,14 +159,16 @@ export function assertExpectedSession(
   }
 }
 
-export async function detectAndCheckProcessGuard(
+export function isRestartRequested(policy: ProcessRestartPolicy | undefined): boolean {
+  return policy === true || policy === 'if-running';
+}
+
+export async function probeRunningProcesses(
   detectProcesses: () => Promise<readonly RunningProcessInfo[]>,
   options: SwitchAccountOptions,
-  allowRestartDaemonHint: boolean,
 ): Promise<readonly RunningProcessInfo[] | null> {
-  let running: readonly RunningProcessInfo[];
   try {
-    running = await detectProcesses();
+    return await detectProcesses();
   } catch (err: unknown) {
     if (options.force === true) {
       return null;
@@ -190,6 +193,15 @@ export async function detectAndCheckProcessGuard(
       `Unable to verify whether Codex is running (${detail}). Close active sessions and re-run with --force to override.`,
     );
   }
+}
+
+export async function detectAndCheckProcessGuard(
+  detectProcesses: () => Promise<readonly RunningProcessInfo[]>,
+  options: SwitchAccountOptions,
+  allowRestartDaemonHint: boolean,
+): Promise<readonly RunningProcessInfo[] | null> {
+  const running = await probeRunningProcesses(detectProcesses, options);
+  if (running === null) return null;
   await checkProcessGuard(running, options, allowRestartDaemonHint);
   return running;
 }
@@ -201,12 +213,17 @@ export async function checkProcessGuard(
 ): Promise<void> {
   if (running.length === 0 || options.force === true) return;
   const guard = analyzeRunningProcesses(running);
-  const fullyManaged =
-    (guard.kind === 'daemon-only' && options.restartDaemon === true) ||
-    (guard.kind === 'restartable-only' &&
-      (!guard.hasApp || options.restartApp === true) &&
-      (!guard.hasDaemon || options.restartDaemon === true));
-  if (fullyManaged && options.confirmProceed === undefined) return;
+  const manageDaemon = isRestartRequested(options.restartDaemon);
+  const manageApp = isRestartRequested(options.restartApp);
+  if (guard.kind === 'daemon-only' && manageDaemon) return;
+  if (
+    guard.kind === 'restartable-only' &&
+    (!guard.hasApp || manageApp) &&
+    (!guard.hasDaemon || manageDaemon) &&
+    options.confirmProceed === undefined
+  ) {
+    return;
+  }
   const summary = running.map((p) => formatProcessIdentifier(p)).join(', ');
   const prompt: SwitchGuardPrompt = {
     reason: 'running-processes',
@@ -220,10 +237,20 @@ export async function checkProcessGuard(
     }
     return;
   }
-  const canRestartDaemon = allowRestartDaemonHint && guard.kind === 'daemon-only';
-  const daemonHint = canRestartDaemon ? ' (or pass --restart-daemon to stop and restart the Codex daemon)' : '';
+  const canRestartDaemon = allowRestartDaemonHint && guard.kind === 'daemon-only' && options.restartDaemon !== false;
+  const daemonOptOut = allowRestartDaemonHint && guard.kind === 'daemon-only' && options.restartDaemon === false;
+  const daemonHint = canRestartDaemon
+    ? ' (or pass --restart-daemon to stop and restart the Codex daemon)'
+    : daemonOptOut
+      ? ' (or remove --no-restart-daemon)'
+      : '';
   throw new AccountError(
-    { code: 'process-running', detail: summary, ...(canRestartDaemon ? { canRestartDaemon: true } : {}) },
+    {
+      code: 'process-running',
+      detail: summary,
+      ...(canRestartDaemon ? { canRestartDaemon: true } : {}),
+      ...(daemonOptOut ? { daemonOptOut: true } : {}),
+    },
     `Refused to modify credentials while Codex is running (${summary}). Close active sessions first or pass --force${daemonHint}.`,
   );
 }

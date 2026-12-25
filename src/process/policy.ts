@@ -1,4 +1,6 @@
-import type { CodexProcessKind, RunningProcessInfo } from '../types.ts';
+import type { CodexProcessKind, ProcessRestartPolicy, RunningProcessInfo } from '../types.ts';
+
+export const DEFAULT_DAEMON_RESTART_POLICY: ProcessRestartPolicy = 'if-running';
 
 export type ProcessGuardState =
   | { readonly kind: 'clear' }

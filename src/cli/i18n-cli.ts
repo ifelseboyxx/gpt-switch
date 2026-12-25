@@ -38,6 +38,7 @@ export interface CliMessages {
   readonly switchRestartedDaemon: string;
   readonly renameResult: (fromAlias: string, toAlias: string) => string;
   readonly removeResult: (label: string) => string;
+  readonly removeResultLoggedOut: (label: string) => string;
   readonly removeKeptActive: string;
   readonly logoutNoSession: string;
   readonly logoutCleared: string;
@@ -57,9 +58,12 @@ export interface CliMessages {
   readonly errUsageRename: string;
   readonly errUsageRemove: string;
   readonly errRemoveJsonRequiresForce: string;
+  readonly promptUnsavedHint: string;
   readonly promptSaveUnsavedSwitch: (identity: string, target: string) => string;
   readonly promptSaveUnsavedLogout: (identity: string) => string;
+  readonly promptSaveUnsavedAdd: (identity: string) => string;
   readonly promptConfirmRemove: (label: string) => string;
+  readonly promptConfirmRemoveLogout: (label: string) => string;
   readonly removalCancelled: string;
   readonly errAddRequiresTty: string;
   readonly addAutoSaved: (alias: string) => string;
@@ -87,18 +91,20 @@ const EN_USAGE_ROWS: readonly (readonly [string, string])[] = [
   [`${APP_NAME} current [--quota]`, 'Show active Codex session, store mode, vault and quota status'],
   [`${APP_NAME} quota [--json]`, 'Refresh active account quota online via Codex'],
   [`${APP_NAME} rename <target> <alias>`, 'Rename a saved account alias'],
-  [`${APP_NAME} remove <target>`, 'Remove an account from OS keyring vault (keeps login)'],
+  [`${APP_NAME} remove <target>`, 'Remove from OS keyring vault (add --logout to sign out)'],
   [`${APP_NAME} logout [flags]`, 'Clear active Codex session from active store'],
   [`${APP_NAME} doctor [--json]`, 'Audit keyring health, Codex store mode, and vault parity'],
 ];
 
 const EN_FLAG_ROWS: readonly (readonly [string, string])[] = [
-  ['-l, --lang <en|zh>', 'UI language (default: en)'],
+  ['-l, --lang <en|zh>', 'UI language (auto-detected from LANG/LC_*, default: en)'],
   ['-a, --alias <name>', 'Alias for save/add'],
   ['-f, --force', 'Bypass running-process guard (or remove prompt)'],
+  ['    --logout', 'Also clear active Codex session when removing active account'],
   ['    --discard-unsaved', 'Allow switching/logging out without saving an unsaved session'],
   ['    --restart-app', 'Stop Codex desktop app before switching and relaunch after'],
-  ['    --restart-daemon', 'Stop Codex managed daemon before switching and start after'],
+  ['    --restart-daemon', 'Explicitly stop/restart Codex managed daemon (default if running)'],
+  ['    --no-restart-daemon', 'Skip automatic daemon stop/restart (needs --force if running)'],
   ['    --quota', 'Refresh live active-account quota online via Codex (current/use)'],
   ['    --json', 'Emit machine-readable JSON (never includes secrets)'],
   ['    --no-color', 'Disable ANSI colors and animations'],
@@ -116,18 +122,20 @@ const ZH_USAGE_ROWS: readonly (readonly [string, string])[] = [
   [`${APP_NAME} current [--quota]`, '查看当前活跃 Codex 会话、存储模式、Vault 与额度状态'],
   [`${APP_NAME} quota [--json]`, '由 Codex 联网刷新当前账号额度'],
   [`${APP_NAME} rename <目标> <新别名>`, '重命名已保存账号别名'],
-  [`${APP_NAME} remove <目标>`, '从系统钥匙串 Vault 删除账号（保留当前登录态）'],
+  [`${APP_NAME} remove <目标>`, '从系统钥匙串 Vault 删除账号（加 --logout 同时登出）'],
   [`${APP_NAME} logout [参数]`, '清空当前 Codex 活跃存储中的登录会话'],
   [`${APP_NAME} doctor [--json]`, '只读体检系统钥匙串、Codex 存储模式与 Vault 一致性'],
 ];
 
 const ZH_FLAG_ROWS: readonly (readonly [string, string])[] = [
-  ['-l, --lang <en|zh>', '界面语言（默认 en；传入 zh 开启中文界面）'],
+  ['-l, --lang <en|zh>', '界面语言（自动识别 LANG/LC_*，默认 en）'],
   ['-a, --alias <名称>', '为 save/add 指定别名'],
   ['-f, --force', '忽略运行中进程提醒（或跳过 remove 交互确认）'],
+  ['    --logout', '删除当前活跃账号时同时清空活跃 Codex 会话'],
   ['    --discard-unsaved', '允许在当前会话未保存时直接切换或登出'],
   ['    --restart-app', '切换前关闭 Codex 桌面端并在切换后重新打开'],
-  ['    --restart-daemon', '切换前停止 Codex 后台 daemon 并在切换后重新启动'],
+  ['    --restart-daemon', '显式停启 Codex 受管 daemon（默认在运行时自动停启）'],
+  ['    --no-restart-daemon', '跳过自动停启受管 daemon（非交互运行中时须配 --force）'],
   ['    --quota', '在 current/use 时由 Codex 联网刷新实时额度'],
   ['    --json', '输出结构化 JSON（永不含原始 Token 或 API Key）'],
   ['    --no-color', '关闭 ANSI 颜色与动效'],
@@ -144,7 +152,7 @@ const EN_CLI: CliMessages = {
     ...formatHelpRows(EN_USAGE_ROWS, 33),
     '',
     'Flags:',
-    ...formatHelpRows(EN_FLAG_ROWS, 21),
+    ...formatHelpRows(EN_FLAG_ROWS, 23),
     '',
   ].join('\n'),
   noActiveSession: (mode) => `No active Codex session found (${mode} store).`,
@@ -178,7 +186,8 @@ const EN_CLI: CliMessages = {
   switchRestartedDaemon: '  Restarted Codex daemon.',
   renameResult: (fromAlias, toAlias) => `Renamed "${fromAlias}" ${GLYPH.arrow} "${toAlias}".`,
   removeResult: (label) => `Removed ${label} from OS keyring vault.`,
-  removeKeptActive: `  Active Codex session was left intact; run "${APP_NAME} logout" to sign out too.`,
+  removeResultLoggedOut: (label) => `Removed ${label} from OS keyring vault and cleared active Codex session.`,
+  removeKeptActive: `  Active Codex session was left intact; run "${APP_NAME} logout --discard-unsaved" to sign out too.`,
   logoutNoSession: 'No active Codex session to clear.',
   logoutCleared: 'Cleared active Codex session.',
   logoutAutoSynced: (alias) => `  Saved "${alias}" to the OS keyring before signing out.`,
@@ -200,9 +209,12 @@ const EN_CLI: CliMessages = {
   errUsageRename: `Usage: ${APP_NAME} rename <target> <new-alias>`,
   errUsageRemove: `Usage: ${APP_NAME} remove <alias|email|id>`,
   errRemoveJsonRequiresForce: `Refusing non-interactive JSON removal on TTY without --force. Re-run with "${APP_NAME} remove <target> --json --force".`,
-  promptSaveUnsavedSwitch: (identity, target) => `Save ${identity} to the OS keyring and switch to "${target}"?`,
-  promptSaveUnsavedLogout: (identity) => `Save ${identity} to the OS keyring and sign out?`,
+  promptUnsavedHint: '[S]ave / [d]iscard / [c]ancel',
+  promptSaveUnsavedSwitch: (identity, target) => `Unsaved session ${identity}: save before switching to "${target}"?`,
+  promptSaveUnsavedLogout: (identity) => `Unsaved session ${identity}: save before signing out?`,
+  promptSaveUnsavedAdd: (identity) => `Unsaved session ${identity}: save before adding a new account?`,
   promptConfirmRemove: (label) => `Remove "${label}" from OS keyring vault? (active login stays intact)`,
+  promptConfirmRemoveLogout: (label) => `Remove "${label}" from OS keyring vault and sign out of active Codex session?`,
   removalCancelled: 'Removal cancelled.',
   errAddRequiresTty: `The "add" command requires an interactive terminal. Use "${APP_NAME} logout" + "codex login" + "${APP_NAME} save" in scripts.`,
   addAutoSaved: (alias) => `Auto-saved current session as "${alias}" before clearing active slot.`,
@@ -230,7 +242,7 @@ const ZH_CLI: CliMessages = {
     ...formatHelpRows(ZH_USAGE_ROWS, 33),
     '',
     '参数:',
-    ...formatHelpRows(ZH_FLAG_ROWS, 21),
+    ...formatHelpRows(ZH_FLAG_ROWS, 23),
     '',
   ].join('\n'),
   noActiveSession: (mode) => `未检测到活跃 Codex 会话（${mode} 存储模式）。`,
@@ -264,7 +276,8 @@ const ZH_CLI: CliMessages = {
   switchRestartedDaemon: '  已重启 Codex daemon。',
   renameResult: (fromAlias, toAlias) => `已重命名 "${fromAlias}" ${GLYPH.arrow} "${toAlias}"。`,
   removeResult: (label) => `已从系统钥匙串 Vault 删除 ${label}。`,
-  removeKeptActive: `  当前 Codex 活跃登录态保持不变；如需登出请运行 "${APP_NAME} logout"。`,
+  removeResultLoggedOut: (label) => `已从系统钥匙串 Vault 删除 ${label}，并已清空当前活跃 Codex 会话。`,
+  removeKeptActive: `  当前 Codex 活跃登录态保持不变；如需登出请运行 "${APP_NAME} logout --discard-unsaved"。`,
   logoutNoSession: '当前没有可清空的活跃 Codex 会话。',
   logoutCleared: '已清空当前活跃 Codex 会话。',
   logoutAutoSynced: (alias) => `  登出前已保存 "${alias}" 到系统钥匙串。`,
@@ -284,9 +297,12 @@ const ZH_CLI: CliMessages = {
   errUsageRename: `用法: ${APP_NAME} rename <目标> <新别名>`,
   errUsageRemove: `用法: ${APP_NAME} remove <别名|邮箱|ID>`,
   errRemoveJsonRequiresForce: `在交互终端使用 remove --json 时必须显式传入 --force，请执行 "${APP_NAME} remove <目标> --json --force"。`,
-  promptSaveUnsavedSwitch: (identity, target) => `将 ${identity} 保存到系统钥匙串并切换到「${target}」？`,
-  promptSaveUnsavedLogout: (identity) => `将 ${identity} 保存到系统钥匙串并登出？`,
+  promptUnsavedHint: '[S]保存 / [d]放弃 / [c]取消',
+  promptSaveUnsavedSwitch: (identity, target) => `当前会话 ${identity} 尚未保存，切换到「${target}」前要保存吗？`,
+  promptSaveUnsavedLogout: (identity) => `当前会话 ${identity} 尚未保存，登出前要保存吗？`,
+  promptSaveUnsavedAdd: (identity) => `当前会话 ${identity} 尚未保存，添加新账号前要保存吗？`,
   promptConfirmRemove: (label) => `确认从系统钥匙串 Vault 删除 "${label}"？（当前活跃登录态保持不变）`,
+  promptConfirmRemoveLogout: (label) => `确认从系统钥匙串 Vault 删除 "${label}" 并同时清空当前活跃 Codex 会话？`,
   removalCancelled: '已取消删除。',
   errAddRequiresTty: `"add" 命令需要交互式终端；脚本场景请使用 "${APP_NAME} logout" + "codex login" + "${APP_NAME} save"。`,
   addAutoSaved: (alias) => `清空活跃槽前已自动将当前会话保存为 "${alias}"。`,

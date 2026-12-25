@@ -17,6 +17,7 @@ import {
   formatAppRestartReason,
   formatDaemonRestartReason,
   formatPendingRestart,
+  type ProcessOutcomeLike,
 } from './i18n.ts';
 import { doctorHeader, type TerminalLogoMode } from './logo.ts';
 import { formatQuotaBadge, formatQuotaDetailLine } from './quota-format.ts';
@@ -147,7 +148,31 @@ export function formatSaveResult(result: SaveAccountResult, style: FormatStyle):
   const c = getCliMessages(style.locale ?? 'en');
   const tag = success(GLYPH.ok, style.color);
   const identity = strong(formatIdentity(result.account), style.color);
-  return `${tag} ${c.saveResult(result.created, identity)}\n`;
+  const lines = [`${tag} ${c.saveResult(result.created, identity)}`];
+  appendProcessOutcomeLines(lines, result, style);
+  return `${lines.join('\n')}\n`;
+}
+
+function appendProcessOutcomeLines(lines: string[], result: ProcessOutcomeLike, style: FormatStyle): void {
+  const locale = style.locale ?? 'en';
+  const c = getCliMessages(locale);
+  const running = result.runningProcesses ?? [];
+  if (result.appRestarted === true) {
+    lines.push(muted(c.switchRestartedApp, style.color));
+  } else if (result.appRestartReason !== undefined) {
+    lines.push(
+      `  ${warning(GLYPH.warn, style.color)} ${formatAppRestartReason(result.appRestartReason, running, locale)}`,
+    );
+  }
+  if (result.daemonRestarted === true) {
+    lines.push(muted(c.switchRestartedDaemon, style.color));
+  } else if (result.daemonRestartReason !== undefined) {
+    lines.push(
+      `  ${warning(GLYPH.warn, style.color)} ${formatDaemonRestartReason(result.daemonRestartReason, locale)}`,
+    );
+  }
+  const pending = formatPendingRestart(result, locale);
+  if (pending !== null) lines.push(`  ${warning(GLYPH.warn, style.color)} ${pending}`);
 }
 
 export function formatSwitchResult(result: SwitchAccountResult, style: FormatStyle): string {
@@ -159,6 +184,7 @@ export function formatSwitchResult(result: SwitchAccountResult, style: FormatSty
 
   if (!result.changed) {
     lines.push(`${tag} ${c.switchAlreadyUsing(targetLabel, result.autoSavedPrevious)}`);
+    appendProcessOutcomeLines(lines, result, style);
     return `${lines.join('\n')}\n`;
   }
 
@@ -169,22 +195,7 @@ export function formatSwitchResult(result: SwitchAccountResult, style: FormatSty
   } else if (result.autoSavedPrevious && result.previousAccount !== null) {
     lines.push(muted(c.switchAutoSyncedPrev(result.previousAccount.alias), style.color));
   }
-  if (result.appRestarted) {
-    lines.push(muted(c.switchRestartedApp, style.color));
-  } else if (result.appRestartReason !== undefined) {
-    lines.push(
-      `  ${warning(GLYPH.warn, style.color)} ${formatAppRestartReason(result.appRestartReason, result.runningProcesses, locale)}`,
-    );
-  }
-  if (result.daemonRestarted) {
-    lines.push(muted(c.switchRestartedDaemon, style.color));
-  } else if (result.daemonRestartReason !== undefined) {
-    lines.push(
-      `  ${warning(GLYPH.warn, style.color)} ${formatDaemonRestartReason(result.daemonRestartReason, result.runningProcesses, locale)}`,
-    );
-  }
-  const pending = formatPendingRestart(result, locale);
-  if (pending !== null) lines.push(`  ${warning(GLYPH.warn, style.color)} ${pending}`);
+  appendProcessOutcomeLines(lines, result, style);
   return `${lines.join('\n')}\n`;
 }
 
@@ -196,6 +207,11 @@ export function formatRenameResult(result: RenameAccountResult, style: FormatSty
 export function formatRemoveResult(result: RemoveAccountResult, style: FormatStyle): string {
   const c = getCliMessages(style.locale ?? 'en');
   const label = formatIdentity(result.removed);
+  if (result.loggedOut === true) {
+    const lines = [`${success(GLYPH.ok, style.color)} ${c.removeResultLoggedOut(label)}`];
+    appendProcessOutcomeLines(lines, result, style);
+    return `${lines.join('\n')}\n`;
+  }
   const lines = [`${success(GLYPH.ok, style.color)} ${c.removeResult(label)}`];
   if (result.wasActive) {
     lines.push(muted(c.removeKeptActive, style.color));
@@ -212,6 +228,7 @@ export function formatLogoutResult(result: LogoutResult, style: FormatStyle): st
   if (result.autoSavedAccount !== null) {
     lines.push(muted(c.logoutAutoSynced(result.autoSavedAccount.alias), style.color));
   }
+  appendProcessOutcomeLines(lines, result, style);
   return `${lines.join('\n')}\n`;
 }
 

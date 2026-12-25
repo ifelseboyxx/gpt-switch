@@ -58,3 +58,24 @@ export async function askYesNo(io: PromptIo, question: string, defaultYes: boole
   if (normalized.length === 0) return defaultYes;
   return normalized === 'y' || normalized === 'yes';
 }
+
+export type UnsavedSessionChoice = 'save' | 'discard' | 'cancel';
+
+export async function askUnsavedAction(io: PromptIo, question: string, hint: string): Promise<UnsavedSessionChoice> {
+  const answer = await askText(io, `${question} ${hint} `);
+  if (answer === null) return 'cancel';
+  const normalized = answer.trim().toLowerCase();
+  if (
+    normalized.length === 0 ||
+    normalized === 's' ||
+    normalized === 'save' ||
+    normalized === 'y' ||
+    normalized === 'yes'
+  ) {
+    return 'save';
+  }
+  if (normalized === 'd' || normalized === 'discard') {
+    return 'discard';
+  }
+  return 'cancel';
+}

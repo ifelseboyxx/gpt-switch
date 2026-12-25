@@ -1,5 +1,14 @@
-import type { CliLocale, RunningProcessInfo, SwitchAccountResult } from '../types.ts';
+import type { CliLocale, RunningProcessInfo } from '../types.ts';
 import type { TuiMessages } from './i18n.ts';
+
+export interface ProcessOutcomeLike {
+  readonly runningProcesses?: readonly RunningProcessInfo[];
+  readonly processProbeFailed?: true;
+  readonly appRestarted?: boolean;
+  readonly appRestartReason?: string;
+  readonly daemonRestarted?: boolean;
+  readonly daemonRestartReason?: string;
+}
 
 export const DAEMON_RESTART_COMMAND = 'codex app-server daemon restart';
 
@@ -77,27 +86,23 @@ export function formatAppRestartReason(
   return `请手动重启 Codex 桌面端。系统提示：${reason}`;
 }
 
-export function formatDaemonRestartReason(
-  reason: string,
-  processes: readonly RunningProcessInfo[],
-  locale: CliLocale,
-): string {
-  if (!processes.some((p) => p.kind === 'codex-daemon')) {
+export function formatDaemonRestartReason(reason: string, locale: CliLocale): string {
+  if (/^no running/i.test(reason)) {
     return locale === 'en' ? reason : '未检测到正在运行的 Codex daemon。';
   }
   if (locale === 'en') return `Run "${DAEMON_RESTART_COMMAND}". ${reason}`;
   return `请执行 "${DAEMON_RESTART_COMMAND}"。系统提示：${reason}`;
 }
 
-export function formatPendingRestart(result: SwitchAccountResult, locale: CliLocale): string | null {
+export function formatPendingRestart(result: ProcessOutcomeLike, locale: CliLocale): string | null {
   if (result.processProbeFailed) {
     return locale === 'zh'
       ? '无法确认进程状态。请退出并重新打开运行中的 Codex 会话并重启 daemon。'
       : 'Could not check processes. Exit and reopen any running Codex sessions and restart the daemon.';
   }
-  const desktopHandled = result.appRestarted || result.appRestartReason !== undefined;
-  const daemonHandled = result.daemonRestarted || result.daemonRestartReason !== undefined;
-  const remaining = result.runningProcesses.filter(
+  const desktopHandled = result.appRestarted === true || result.appRestartReason !== undefined;
+  const daemonHandled = result.daemonRestarted === true || result.daemonRestartReason !== undefined;
+  const remaining = (result.runningProcesses ?? []).filter(
     (p) => (!desktopHandled || p.kind !== 'codex-app') && (!daemonHandled || p.kind !== 'codex-daemon'),
   );
   if (remaining.length === 0) return null;

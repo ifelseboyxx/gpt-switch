@@ -4,14 +4,16 @@ import type {
   CliLocale,
   DecodedCodexCredential,
   PreparedAddSession,
+  ProcessRestartPolicy,
   SaveAccountResult,
   SwitchAccountOptions,
 } from '../types.ts';
 import { formatDiagnostic, isAliasInputError } from './diagnostics.ts';
 import { formatSaveResult } from './format.ts';
 import { getCliMessages, type CliMessages } from './i18n-cli.ts';
+import { formatDaemonRestartReason } from './i18n.ts';
 import { MOTION_TIMING, createInlineSpinner } from './motion.ts';
-import { askText } from './prompts.ts';
+import { askText, askUnsavedAction } from './prompts.ts';
 import { GLYPH, accent, formatSessionIdentity, muted, success, warning } from './ui-tokens.ts';
 
 function waitForNewSignIn(
@@ -102,6 +104,7 @@ export async function runCliGuidedAdd(
     readonly alias?: string;
     readonly force: boolean;
     readonly discardUnsaved: boolean;
+    readonly restartDaemon: ProcessRestartPolicy;
     readonly jsonOutput?: NodeJS.WritableStream;
     readonly color: boolean;
     readonly reducedMotion: boolean;
@@ -112,6 +115,28 @@ export async function runCliGuidedAdd(
   const locale = options.locale ?? 'en';
   const c = getCliMessages(locale);
 
+  let expectedActiveFingerprint: string | null | undefined;
+  let autoSaveUnsaved = false;
+  let discardUnsaved = options.discardUnsaved;
+  if (!options.discardUnsaved) {
+    const status = await service.getCurrentStatus();
+    expectedActiveFingerprint = status.credential?.payloadFingerprint ?? null;
+    if (status.signedIn && status.unsaved && status.credential !== null) {
+      const identity = formatSessionIdentity(status.credential, c.currentSessionFallback);
+      const choice = await askUnsavedAction(
+        { input: stdin, output: stdout },
+        c.promptSaveUnsavedAdd(identity),
+        c.promptUnsavedHint,
+      );
+      if (choice === 'cancel') {
+        stdout.write(`${muted(GLYPH.dot, options.color)} ${c.cancelled}\n`);
+        return 1;
+      }
+      autoSaveUnsaved = choice === 'save';
+      discardUnsaved = choice === 'discard';
+    }
+  }
+
   let prepareCancelled = false;
   const onPrepareSigint = (): void => {
     prepareCancelled = true;
@@ -121,8 +146,10 @@ export async function runCliGuidedAdd(
   try {
     prepared = await service.prepareAddAccount({
       force: options.force,
-      discardUnsaved: options.discardUnsaved,
-      autoSaveUnsaved: !options.discardUnsaved,
+      discardUnsaved,
+      autoSaveUnsaved,
+      expectedActiveFingerprint,
+      restartDaemon: options.restartDaemon,
       confirmProceed: options.confirmProceed,
     });
   } finally {
@@ -144,6 +171,11 @@ export async function runCliGuidedAdd(
       throw new Error(`${c.addRestoreUnconfirmed} ${detail}`.trim(), { cause: err });
     }
     stdout.write(`${prepareCancelled ? '\n' : ''}${muted(GLYPH.dot, options.color)} ${message}\n`);
+    if (prepared.daemonStopReason !== undefined) {
+      stdout.write(
+        `  ${warning(GLYPH.warn, options.color)} ${formatDaemonRestartReason(prepared.daemonStopReason, locale)}\n`,
+      );
+    }
     return 1;
   };
 

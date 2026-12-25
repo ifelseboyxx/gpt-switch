@@ -10,10 +10,12 @@ export {
   formatPendingRestart,
   formatProcessDetails,
   formatProcessSummary,
+  type ProcessOutcomeLike,
 } from './process-format.ts';
 
 const VALID_EN_TAGS: ReadonlySet<string> = new Set(['en', 'en-us', 'en-gb']);
 const VALID_ZH_TAGS: ReadonlySet<string> = new Set(['zh', 'zh-cn', 'zh-hans', 'zh-hant', 'zh-tw', 'zh-hk']);
+const LOCALE_ENV_KEYS = ['LC_ALL', 'LC_MESSAGES', 'LANG'] as const;
 
 export function normalizeCliLocale(raw: string | undefined): CliLocale | null {
   if (raw === undefined) return null;
@@ -27,8 +29,15 @@ export function normalizeCliLocale(raw: string | undefined): CliLocale | null {
   return null;
 }
 
-export function resolveCliLocale(flagLang: CliLocale | undefined): CliLocale {
-  return flagLang ?? 'en';
+export function resolveCliLocale(flagLang: CliLocale | undefined, env: NodeJS.ProcessEnv = process.env): CliLocale {
+  if (flagLang !== undefined) return flagLang;
+  for (const key of LOCALE_ENV_KEYS) {
+    const raw = env[key];
+    if (raw !== undefined && raw.trim().length > 0) {
+      return normalizeCliLocale(raw) ?? 'en';
+    }
+  }
+  return 'en';
 }
 
 export function formatActiveLocationLabel(location: CodexActiveLocation, locale: CliLocale = 'en'): string {
@@ -82,8 +91,9 @@ export interface TuiMessages {
   readonly settledActive: string;
   readonly confirmRemoveTitle: (label: string) => string;
   readonly confirmRemoveHint: string;
+  readonly confirmRemoveActiveHint: string;
   readonly confirmUnsavedTitle: string;
-  readonly footerUnsaved: (alias: string) => string;
+  readonly footerUnsaved: (alias: string, action: 'switch' | 'add') => string;
   readonly confirmRunningDetails: (details: string) => string;
   readonly confirmBlockedHint: string;
   readonly confirmRestartableHint: string;
@@ -98,7 +108,11 @@ export interface TuiMessages {
   readonly toastKeptUnsaved: string;
   readonly toastKeptLogin: string;
   readonly footerInput: string;
+  readonly footerInputRename: string;
+  readonly inputDefaultHint: (placeholder: string) => string;
   readonly footerRemoveConfirm: string;
+  readonly footerRemoveActiveBackup: string;
+  readonly footerRemoveSignOut: string;
   readonly footerRemoveKeep: string;
   readonly footerRunningDaemon: string;
   readonly footerCloseApp: string;
@@ -148,6 +162,7 @@ export interface TuiMessages {
   readonly toastAdded: (identity: string) => string;
   readonly workingRemoving: (alias: string) => string;
   readonly toastRemovedActive: (alias: string) => string;
+  readonly toastRemovedSignedOut: (alias: string) => string;
   readonly toastRemoved: (alias: string) => string;
   readonly switchPhase: (phase: SwitchProgressPhase, detail?: string) => string;
 }
@@ -191,8 +206,9 @@ const EN_TUI: TuiMessages = {
   settledActive: 'active',
   confirmRemoveTitle: (label) => `Remove "${label}" from OS keyring vault?`,
   confirmRemoveHint: 'Your active Codex login will stay signed in.',
+  confirmRemoveActiveHint: 'Currently active. [y] keeps Codex signed in; [x] also signs out.',
   confirmUnsavedTitle: 'Current Codex login is unsaved.',
-  footerUnsaved: (alias) => `[Enter] Save as "${alias}" & switch  [Esc] Cancel`,
+  footerUnsaved: (alias, action) => `[Enter] Save as "${alias}" & ${action}  [d] Discard & ${action}  [Esc] Cancel`,
   confirmRunningDetails: (details) => `Running: ${details}`,
   confirmBlockedHint: 'Exit these sessions before switching to avoid concurrent accounts and token overwrites.',
   confirmRestartableHint: 'Codex.app will be closed before switching to avoid token overwrites.',
@@ -207,7 +223,11 @@ const EN_TUI: TuiMessages = {
   toastKeptUnsaved: 'Cancelled add. Kept the new login unsaved. Press [s] to save.',
   toastKeptLogin: 'Cancelled add. Kept the current login.',
   footerInput: '[Enter] Confirm  [Esc] Cancel',
+  footerInputRename: '[Enter] Confirm  [Ctrl+U] Clear  [Esc] Cancel',
+  inputDefaultHint: (placeholder) => `(Enter: ${placeholder})`,
   footerRemoveConfirm: '[y] Remove',
+  footerRemoveActiveBackup: '[y] Remove backup',
+  footerRemoveSignOut: '[x] Remove & sign out',
   footerRemoveKeep: '[n / Esc] Keep',
   footerRunningDaemon: '[Enter] Switch & restart daemon',
   footerCloseApp: '[Enter] Close App & switch',
@@ -259,6 +279,7 @@ const EN_TUI: TuiMessages = {
   toastAdded: (identity) => `Added ${identity}.`,
   workingRemoving: (alias) => `Removing "${alias}" from OS keyring vault...`,
   toastRemovedActive: (alias) => `Removed "${alias}" from vault (active session kept intact).`,
+  toastRemovedSignedOut: (alias) => `Removed "${alias}" from vault and signed out`,
   toastRemoved: (alias) => `Removed "${alias}" from OS keyring vault.`,
   switchPhase: (phase, detail) => {
     switch (phase) {
@@ -325,8 +346,12 @@ const ZH_TUI: TuiMessages = {
   settledActive: '当前活跃',
   confirmRemoveTitle: (label) => `确认从系统钥匙串 Vault 删除 "${label}"？`,
   confirmRemoveHint: '只删除备份，当前 Codex 登录态不受影响。',
+  confirmRemoveActiveHint: '该账号当前处于登录态。[y] 仅删备份并保留登录；[x] 删除并同时登出。',
   confirmUnsavedTitle: '当前 Codex 登录尚未保存。',
-  footerUnsaved: (alias) => `[Enter] 保存为 "${alias}" 并切换  [Esc] 取消`,
+  footerUnsaved: (alias, action) => {
+    const verb = action === 'switch' ? '切换' : '添加';
+    return `[Enter] 保存为 "${alias}" 并${verb}  [d] 丢弃并${verb}  [Esc] 取消`;
+  },
   confirmRunningDetails: (details) => `运行中: ${details}`,
   confirmBlockedHint: '请先退出以上会话再切换，避免多号并行或刷新令牌覆盖新登录。',
   confirmRestartableHint: '切换前将先关闭 Codex.app，避免刷新令牌覆盖新登录。',
@@ -341,7 +366,11 @@ const ZH_TUI: TuiMessages = {
   toastKeptUnsaved: '已取消添加。新登录已保留，尚未保存，按 [s] 保存。',
   toastKeptLogin: '已取消添加，保留当前登录。',
   footerInput: '[Enter] 确认  [Esc] 取消',
+  footerInputRename: '[Enter] 确认  [Ctrl+U] 清空  [Esc] 取消',
+  inputDefaultHint: (placeholder) => `（回车默认: ${placeholder}）`,
   footerRemoveConfirm: '[y] 删除',
+  footerRemoveActiveBackup: '[y] 仅删备份',
+  footerRemoveSignOut: '[x] 删除并登出',
   footerRemoveKeep: '[n / Esc] 保留',
   footerRunningDaemon: '[Enter] 切换并重启 daemon',
   footerCloseApp: '[Enter] 关闭 App 并切换',
@@ -391,6 +420,7 @@ const ZH_TUI: TuiMessages = {
   toastAdded: (identity) => `已添加 ${identity}。`,
   workingRemoving: (alias) => `正在从系统钥匙串 Vault 删除 "${alias}"...`,
   toastRemovedActive: (alias) => `已从 Vault 删除 "${alias}"（当前活跃登录态保持不变）。`,
+  toastRemovedSignedOut: (alias) => `已从 Vault 删除 "${alias}" 并登出`,
   toastRemoved: (alias) => `已从系统钥匙串 Vault 删除 "${alias}"。`,
   switchPhase: (phase, detail) => {
     switch (phase) {

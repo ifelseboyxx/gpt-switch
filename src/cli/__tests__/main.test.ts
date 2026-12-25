@@ -13,7 +13,7 @@ import { runDoctor } from '../../service/doctor.ts';
 import { createAccountSwitcherService } from '../../service/switcher.ts';
 import type { CodexStoreMode, RunningProcessInfo } from '../../types.ts';
 import { runCli } from '../main.ts';
-import { makeFakeTtyStreams, makeTestApiKeySecret, makeTestChatGptSecret } from './tty.ts';
+import { makeFakeTtyStreams, makeTestApiKeySecret, makeTestChatGptSecret, runWithTtyWatchdog } from './tty.ts';
 
 function makeHarness(t: TestContext, mode: CodexStoreMode = 'file') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gpt-switch-cli-main-'));
@@ -49,7 +49,7 @@ function makeHarness(t: TestContext, mode: CodexStoreMode = 'file') {
       stdout,
       stderr,
       isTTY: options.isTTY ?? false,
-      env: { CODEX_HOME: codexHome, GPT_SWITCH_HOME: switchHome, TERM_PROGRAM: options.program },
+      env: { CODEX_HOME: codexHome, GPT_SWITCH_HOME: switchHome, LC_ALL: 'C', TERM_PROGRAM: options.program },
       keyring,
       activeStore,
       service,
@@ -248,44 +248,66 @@ void describe('runCli end-to-end commands', () => {
     assert.match(logoutEmpty.stdout, /No active Codex session to clear/);
   });
 
-  async function answerPrompt(h: ReturnType<typeof makeHarness>, argv: string[], answer: string) {
-    const { input, stdin, stdout } = makeFakeTtyStreams();
+  function startTty(
+    h: ReturnType<typeof makeHarness>,
+    argv: readonly string[],
+    onChunk?: (part: string, write: (chunk: string) => void) => void,
+  ) {
+    const { input, output, stdin, stdout } = makeFakeTtyStreams();
     const stderr = new PassThrough();
-    let prompts = 0;
     let text = '';
-    stdout.on('data', (chunk: Buffer) => {
-      text += chunk.toString();
-      if (!/\[y\/n\]/i.test(chunk.toString())) return;
-      prompts++;
-      setImmediate(() => input.write(prompts === 1 ? answer : 'n\r'));
+    const write = (chunk: string) => setImmediate(() => input.write(chunk));
+    output.on('data', (c: Buffer) => {
+      const part = c.toString('utf8');
+      text += part;
+      onChunk?.(part, write);
     });
-    stderr.on('data', (chunk: Buffer) => {
-      text += chunk.toString();
+    stderr.on('data', (c: Buffer) => {
+      text += c.toString('utf8');
     });
-    const code = await runCli([...argv, '--no-color'], {
-      stdin,
-      stdout,
-      stderr,
-      keyring: h.keyring,
-      service: h.service,
-    });
-    assert.equal(stdin.isRaw, false);
-    return { code, prompts, text };
+    const done = runWithTtyWatchdog(
+      input,
+      () => text,
+      () =>
+        runCli([...argv, '--no-color'], {
+          stdin,
+          stdout,
+          stderr,
+          isTTY: true,
+          env: { REDUCED_MOTION: '1', LC_ALL: 'C' },
+          keyring: h.keyring,
+          activeStore: h.activeStore,
+          service: h.service,
+        }),
+    );
+    return { input, stdin, done, getText: () => text };
   }
 
-  void it('cancels unsaved switches and logouts without offering to discard the login', async (t) => {
+  async function answerPrompt(h: ReturnType<typeof makeHarness>, argv: string[], answer: string) {
+    let prompts = 0;
+    const run = startTty(h, argv, (part, write) => {
+      if (!/\[y\/n\]|\[S\](?:ave|保存)/i.test(part)) return;
+      prompts++;
+      write(prompts === 1 ? answer : 'n\r');
+    });
+    const code = await run.done;
+    assert.equal(run.stdin.isRaw, false);
+    return { code, prompts, text: run.getText() };
+  }
+
+  void it('cancels unsaved switches and logouts on cancel, Esc, or Ctrl+C', async (t) => {
     const h = makeHarness(t);
     await h.activeStore.write(makeTestChatGptSecret('work@example.com'));
     await h.service.saveCurrentAccount({ alias: 'work' });
     await h.activeStore.write(makeTestChatGptSecret('personal@example.com'));
     const before = await h.service.listAccounts();
     for (const argv of [['use', 'work'], ['logout']]) {
-      for (const key of ['n\r', '\u001b', '\u0003']) {
+      for (const key of ['c\r', 'n\r', '\u001b', '\u0003']) {
         const { code, text, prompts } = await answerPrompt(h, argv, key);
         assert.equal(code, 1);
         assert.equal(prompts, 1);
+        assert.match(text, /\[d\]iscard/i);
         assert.match(text, /cancelled/i);
-        assert.doesNotMatch(text, /discard/i);
         assert.deepEqual(await h.service.listAccounts(), before);
       }
     }
@@ -298,7 +320,7 @@ void describe('runCli end-to-end commands', () => {
     await h.activeStore.write(makeTestChatGptSecret('personal@example.com'));
     const switched = await answerPrompt(h, ['use', 'work'], '\r');
     assert.equal(switched.code, 0, switched.text);
-    assert.match(switched.text, /switch to "work"/);
+    assert.match(switched.text, /switching to "work"/);
     assert.match(switched.text, /Auto-saved.*personal/);
     assert.equal((await h.service.getCurrentStatus()).matchedAccount?.alias, 'work');
     await h.activeStore.write(makeTestChatGptSecret('other@example.com'));
@@ -335,6 +357,7 @@ void describe('runCli end-to-end commands', () => {
   void it('lets Esc cancel a running-process prompt before add can clear the login', async (t) => {
     const h = makeHarness(t);
     await h.activeStore.write(makeTestChatGptSecret('work@example.com'));
+    await h.service.saveCurrentAccount({ alias: 'work' });
     h.setProcesses([
       { pid: 123, kind: 'codex-cli', command: 'codex' },
       { pid: 456, kind: 'codex-ide', host: 'Cursor', command: 'codex' },
@@ -366,7 +389,7 @@ void describe('runCli end-to-end commands', () => {
 
   void it('keeps guided add prompts out of redirected JSON output', async (t) => {
     const h = makeHarness(t);
-    const { stdin, stdout: stderr } = makeFakeTtyStreams();
+    const { input, stdin, stdout: stderr } = makeFakeTtyStreams();
     const stdout = new PassThrough();
     const json: string[] = [];
     const prompts: string[] = [];
@@ -376,13 +399,19 @@ void describe('runCli end-to-end commands', () => {
       prompts.push(text);
       if (text.includes('codex login')) fs.writeFileSync(path.join(h.codexHome, 'auth.json'), makeTestApiKeySecret());
     });
-    const code = await runCli(['add', 'work', '--json', '--no-color'], {
-      stdin,
-      stdout,
-      stderr,
-      service: h.service,
-      keyring: h.keyring,
-    });
+    const code = await runWithTtyWatchdog(
+      input,
+      () => prompts.join(''),
+      () =>
+        runCli(['add', 'work', '--json', '--no-color'], {
+          stdin,
+          stdout,
+          stderr,
+          env: { LC_ALL: 'C' },
+          service: h.service,
+          keyring: h.keyring,
+        }),
+    );
     assert.equal(code, 0, prompts.join(''));
     assert.match(prompts.join(''), /codex login/);
     assert.equal((JSON.parse(json.join('')) as { account: { alias: string } }).account.alias, 'work');
@@ -406,6 +435,7 @@ void describe('runCli end-to-end commands', () => {
       stdout,
       stderr,
       isTTY: true,
+      env: { LC_ALL: 'C' },
       keyring: h.keyring,
       activeStore: h.activeStore,
       service: h.service,
@@ -421,6 +451,7 @@ void describe('runCli end-to-end commands', () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       isTTY: false,
+      env: { LC_ALL: 'C' },
       keyring: h.keyring,
       activeStore: h.activeStore,
       service: h.service,
@@ -443,52 +474,27 @@ void describe('runCli end-to-end commands', () => {
     await h.activeStore.write(makeTestChatGptSecret('first@example.com', { accountId: 'ws-first' }));
     await h.service.saveCurrentAccount({ alias: 'first' });
 
-    const cancelStreams = makeFakeTtyStreams();
-    const cancelOut: string[] = [];
-    cancelStreams.output.on('data', (c: Buffer) => cancelOut.push(c.toString('utf8')));
-    const cancelRun = runCli(['add', '--no-color'], {
-      stdin: cancelStreams.stdin,
-      stdout: cancelStreams.stdout,
-      stderr: new PassThrough(),
-      isTTY: true,
-      env: { REDUCED_MOTION: '1' },
-      keyring: h.keyring,
-      activeStore: h.activeStore,
-      service: h.service,
-    });
+    const cancelRun = startTty(h, ['add']);
     await delay(50);
-    cancelStreams.input.write('\u001b');
-    assert.equal(await cancelRun, 1);
-    assert.match(cancelOut.join(''), /Restored previous active account/);
+    cancelRun.input.write('\u001b');
+    assert.equal(await cancelRun.done, 1);
+    assert.match(cancelRun.getText(), /Restored previous active account/);
     assert.equal((await h.service.getCurrentStatus()).matchedAccount?.alias, 'first');
 
-    const okStreams = makeFakeTtyStreams();
-    const okOut: string[] = [];
     const replies = ['first', 'bad!', 'second'];
-    okStreams.output.on('data', (c: Buffer) => {
-      okOut.push(c.toString('utf8'));
-      if (!c.toString().includes('Alias [')) return;
+    const okRun = startTty(h, ['add'], (part, write) => {
+      if (!part.includes('Alias [')) return;
       const answer = replies.shift();
-      setImmediate(() => okStreams.input.write(answer === undefined ? '\u0003' : answer + '\r'));
-    });
-    const okRun = runCli(['add', '--no-color'], {
-      stdin: okStreams.stdin,
-      stdout: okStreams.stdout,
-      stderr: new PassThrough(),
-      isTTY: true,
-      env: { REDUCED_MOTION: '1' },
-      keyring: h.keyring,
-      activeStore: h.activeStore,
-      service: h.service,
+      write(answer === undefined ? '\u0003' : answer + '\r');
     });
     await delay(50);
     await h.activeStore.write(
       makeTestChatGptSecret('second@example.com', { accountId: 'ws-second', planType: 'plus' }),
     );
-    assert.equal(await okRun, 0);
+    assert.equal(await okRun.done, 0);
     assert.equal(replies.length, 0);
-    assert.match(okOut.join(''), /already used/);
-    assert.match(okOut.join(''), /Detected second@example\.com \[plus\]/);
-    assert.match(okOut.join(''), /Saved second <second@example\.com> \[plus\]/);
+    assert.match(okRun.getText(), /already used/);
+    assert.match(okRun.getText(), /Detected second@example\.com \[plus\]/);
+    assert.match(okRun.getText(), /Saved second <second@example\.com> \[plus\]/);
   });
 });

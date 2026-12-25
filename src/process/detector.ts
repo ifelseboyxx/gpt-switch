@@ -6,7 +6,9 @@ import { isRecord, sanitizeDiagnosticText, stripTerminalControlChars } from '../
 import type { CodexProcessKind, ProcessDetectorOptions, RunningProcessInfo } from '../types.ts';
 
 const MAX_DAEMON_PID_BYTES = 16 * 1024;
+const MANAGED_DAEMON_PID_FILES = ['daemon.pid', 'app-server.pid'] as const;
 const PROCESS_PROBE_TIMEOUT_MS = 4000;
+const STAGING_DAEMON_RELEASE_EXE_RE = /\/app-server-daemon\/releases\/\.staging[^/\r\n]*\//;
 const SELF_TOOL_BASENAMES: ReadonlySet<string> = new Set(['gpt-switch', 'gpt-switch.exe']);
 const DESKTOP_APP_EXE_RE =
   /^"?(?:\/(?:(?!\s(?:-\S|\/|[^\s/]+=)|\/(?:usr\/)?s?bin\/[^\s/]+\s)[^\r\n])*?\/codex\.app\/contents\/macos\/codex|(?:[A-Za-z]:)?\\(?:(?!\s[A-Za-z]:\\)[^\r\n])*?\\codex\\codex\.exe)(?:"|\s|$)/i;
@@ -108,20 +110,24 @@ function findCodexSubcommand(
   return null;
 }
 
-function readManagedDaemonPid(codexHome: string): number | null {
-  const raw = readRegularFileSync(path.join(codexHome, 'app-server-daemon', 'daemon.pid'), MAX_DAEMON_PID_BYTES);
-  if (raw === null) return null;
-  let record: unknown;
-  try {
-    record = JSON.parse(raw);
-  } catch {
-    throw new Error('Invalid Codex daemon.pid JSON.');
+function readManagedDaemonPids(codexHome: string): ReadonlySet<number> {
+  const pids = new Set<number>();
+  for (const fileName of MANAGED_DAEMON_PID_FILES) {
+    const raw = readRegularFileSync(path.join(codexHome, 'app-server-daemon', fileName), MAX_DAEMON_PID_BYTES);
+    if (raw === null) continue;
+    let record: unknown;
+    try {
+      record = JSON.parse(raw);
+    } catch {
+      throw new Error(`Invalid Codex ${fileName} JSON.`);
+    }
+    const pid = isRecord(record) ? record.pid : null;
+    if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
+      throw new Error(`Invalid PID in Codex ${fileName}.`);
+    }
+    pids.add(pid);
   }
-  const pid = isRecord(record) ? record.pid : null;
-  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
-    throw new Error('Invalid PID in Codex daemon.pid.');
-  }
-  return pid;
+  return pids;
 }
 
 export function inspectProcessCommand(commandLine: string): InspectedProcessCommand | null {
@@ -154,6 +160,9 @@ export function inspectProcessCommand(commandLine: string): InspectedProcessComm
   }
 
   if (rawBaseName === 'codex' || rawBaseName === 'codex.exe') {
+    if (STAGING_DAEMON_RELEASE_EXE_RE.test(exe.replace(/\\/g, '/'))) {
+      return null;
+    }
     const tokens = rest.length > 0 ? rest.split(/\s+/) : [];
     const parsed = findCodexSubcommand(tokens);
     if (parsed !== null && parsed.subcommand === 'app-server') {
@@ -243,6 +252,6 @@ export async function detectRunningCodexProcesses(
   }
   const processes = parsePosixPsOutput(res.stdout, selfPid);
   if (options.codexHome === undefined || !processes.some((p) => p.kind === 'codex-daemon')) return processes;
-  const pid = readManagedDaemonPid(options.codexHome);
-  return processes.filter((p) => p.kind !== 'codex-daemon' || p.pid === pid);
+  const pids = readManagedDaemonPids(options.codexHome);
+  return processes.filter((p) => p.kind !== 'codex-daemon' || pids.has(p.pid));
 }

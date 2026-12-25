@@ -13,6 +13,7 @@ import {
   muted,
   strong,
   success,
+  truncateEnd,
   visibleLength,
   warning,
   wrapText,
@@ -60,19 +61,36 @@ function drawerContent(ctx: TuiRenderContext): string[] {
   if (mode.kind === 'idle') return state.toast === null ? [] : renderToast(state.toast, color, width);
   if (mode.kind === 'working') return [`${spin(ctx)} ${strong(mode.label, color)}`];
   if (mode.kind === 'input') {
-    const value = mode.value.length > 0 ? mode.value : mode.placeholder;
-    const paint = mode.value.length > 0 ? strong : muted;
+    const inputLines =
+      mode.value.length > 0
+        ? wrap(`${mode.prompt}${mode.value}_`).map((line) => strong(line, color))
+        : mode.purpose === 'rename'
+          ? wrap(`${mode.prompt}_`).map((line) => strong(line, color))
+          : (() => {
+              const cursorLine = `${mode.prompt}_`;
+              const safePlaceholder = stripTerminalControlChars(mode.placeholder);
+              if (safePlaceholder.length === 0) return wrap(cursorLine).map((line) => strong(line, color));
+              const hint = t.inputDefaultHint(safePlaceholder);
+              if (visibleLength(cursorLine) + 2 + visibleLength(hint) <= width) {
+                return [`${strong(cursorLine, color)}  ${muted(hint, color)}`];
+              }
+              return [
+                ...wrap(cursorLine).map((line) => strong(line, color)),
+                ...wrap(hint).map((line) => muted(line, color)),
+              ];
+            })();
     return [
       ...wrap(mode.title).map((line) => accent(line, color)),
-      ...wrap(`${mode.prompt}${value}_`).map((line) => paint(line, color)),
+      ...inputLines,
       ...wrap(mode.error ?? '').map((line) => danger(line, color)),
     ];
   }
   if (mode.kind === 'confirm-remove') {
     const label = formatIdentity(mode.target);
+    const hint = mode.isActive ? t.confirmRemoveActiveHint : t.confirmRemoveHint;
     return [
       ...wrap(`${GLYPH.warn} ${t.confirmRemoveTitle(label)}`).map((line) => danger(line, color)),
-      ...wrap(t.confirmRemoveHint).map((line) => muted(line, color)),
+      ...wrap(hint).map((line) => muted(line, color)),
     ];
   }
   if (mode.kind === 'guided-add') {
@@ -91,18 +109,13 @@ function drawerContent(ctx: TuiRenderContext): string[] {
   }
 
   const lines: string[] = [];
-  if (mode.kind !== 'confirm-add-running') {
-    const source =
-      mode.kind === 'confirm-switch-unsaved'
-        ? mode.activeLabel
-        : (list.status.matchedAccount?.alias ??
-          (list.status.credential !== null
-            ? formatSessionIdentity(list.status.credential, t.currentSessionFallback)
-            : null));
-    const route = `${source ?? t.noneAccount} ${GLYPH.arrow} ${mode.target.alias}`;
-    lines.push(...wrap(route).map((line) => strong(line, color)));
-  }
-  if (mode.kind === 'confirm-switch-unsaved') {
+  if (mode.kind === 'confirm-unsaved') {
+    if (mode.action.kind === 'switch') {
+      const route = `${mode.activeLabel ?? t.noneAccount} ${GLYPH.arrow} ${mode.action.target.alias}`;
+      lines.push(...wrap(route).map((line) => strong(line, color)));
+    } else if (mode.activeLabel !== null) {
+      lines.push(...wrap(mode.activeLabel).map((line) => strong(line, color)));
+    }
     lines.push(...wrap(t.confirmUnsavedTitle).map((line) => warning(line, color)));
   } else if (mode.kind === 'confirm-add-running') {
     if (mode.probeFailed === true) {
@@ -113,6 +126,13 @@ function drawerContent(ctx: TuiRenderContext): string[] {
     }
     lines.push(...wrap(t.confirmAddRunningHint).map((line) => warning(line, color)));
   } else {
+    const source =
+      list.status.matchedAccount?.alias ??
+      (list.status.credential !== null
+        ? formatSessionIdentity(list.status.credential, t.currentSessionFallback)
+        : null);
+    const route = `${source ?? t.noneAccount} ${GLYPH.arrow} ${mode.target.alias}`;
+    lines.push(...wrap(route).map((line) => strong(line, color)));
     const guard = analyzeRunningProcesses(mode.processes, mode.probeFailed === true);
     if (guard.kind === 'probe-failed') {
       lines.push(...wrap(t.confirmProbeFailedHint).map((line) => warning(line, color)));
@@ -152,7 +172,10 @@ function idleHints({ state, cols, t }: TuiRenderContext): string[] {
   else hints.push(t.footerCheck);
   hints.push(...quota);
   if (list.status.signedIn && list.status.unsaved) hints.push(t.footerSave);
-  if (state.undoAlias !== null) hints.push(t.footerUndo(state.undoAlias));
+  if (state.undoAlias !== null) {
+    const maxAliasCols = Math.max(8, cols - 3 - visibleLength(t.footerUndo('')));
+    hints.push(t.footerUndo(truncateEnd(stripTerminalControlChars(state.undoAlias), maxAliasCols)));
+  }
   const manage = [t.footerAdd, t.footerDetails, t.footerRename, t.footerRemove, t.footerQuit];
   const group = manage.join('  ');
   if (visibleLength(group) <= cols - 3) hints.push(group);
@@ -170,11 +193,13 @@ function footerHints(ctx: TuiRenderContext): string[] {
     case 'idle':
       return idleHints(ctx);
     case 'input':
-      return [t.footerInput];
+      return [mode.purpose === 'rename' ? t.footerInputRename : t.footerInput];
     case 'confirm-remove':
-      return [t.footerRemoveConfirm, t.footerRemoveKeep];
-    case 'confirm-switch-unsaved':
-      return [t.footerUnsaved(mode.suggestedAlias)];
+      return mode.isActive
+        ? [t.footerRemoveActiveBackup, t.footerRemoveSignOut, t.footerRemoveKeep]
+        : [t.footerRemoveConfirm, t.footerRemoveKeep];
+    case 'confirm-unsaved':
+      return [t.footerUnsaved(mode.suggestedAlias, mode.action.kind)];
     case 'confirm-switch-running': {
       const guard = analyzeRunningProcesses(mode.processes, mode.probeFailed === true);
       if (guard.kind === 'restartable-only') {
@@ -208,7 +233,11 @@ export function renderFooter(ctx: TuiRenderContext): string[] {
   }
   return rows.map((row, i) => {
     const prefix = i === rows.length - 1 ? GLYPH.railEnd : GLYPH.rail;
-    const text = row.startsWith(t.footerRemoveConfirm) ? danger(row, color) : muted(row, color);
+    const isDangerRow =
+      row.startsWith(t.footerRemoveConfirm) ||
+      row.startsWith(t.footerRemoveActiveBackup) ||
+      row.startsWith(t.footerRemoveSignOut);
+    const text = isDangerRow ? danger(row, color) : muted(row, color);
     return `${muted(prefix, color)}  ${text}`;
   });
 }

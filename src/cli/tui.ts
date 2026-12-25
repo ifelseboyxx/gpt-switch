@@ -399,7 +399,7 @@ export async function runInteractiveTui(service: AccountSwitcherService, io: Tui
             title: t.renameTitle(target.alias),
             prompt: t.promptNewAlias,
             placeholder: target.alias,
-            value: '',
+            value: target.alias,
             targetId: target.id,
           });
           draw();
@@ -409,7 +409,12 @@ export async function runInteractiveTui(service: AccountSwitcherService, io: Tui
       if (key === 'd' || key === 'D') {
         const target = list.accounts[cursor];
         if (target !== undefined) {
-          setModeState({ kind: 'confirm-remove', target });
+          setModeState({
+            kind: 'confirm-remove',
+            target,
+            isActive: target.id === list.status.matchedAccount?.id,
+            expectedActiveFingerprint: list.status.credential?.payloadFingerprint ?? null,
+          });
           draw();
         }
       }

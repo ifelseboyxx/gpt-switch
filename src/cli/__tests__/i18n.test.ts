@@ -88,10 +88,13 @@ void describe('CLI locale normalization and resolution', () => {
     assert.equal(normalizeCliLocale(''), null);
   });
 
-  void it('defaults to en when no flag is provided and honors explicit locale', () => {
-    assert.equal(resolveCliLocale(undefined), 'en');
-    assert.equal(resolveCliLocale('en'), 'en');
-    assert.equal(resolveCliLocale('zh'), 'zh');
+  void it('auto-detects locale from LC_ALL/LC_MESSAGES/LANG and honors explicit flag overrides', () => {
+    assert.equal(resolveCliLocale(undefined, {}), 'en');
+    assert.equal(resolveCliLocale(undefined, { LANG: 'zh_CN.UTF-8' }), 'zh');
+    assert.equal(resolveCliLocale(undefined, { LC_MESSAGES: 'zh_TW.UTF-8', LANG: 'en_US.UTF-8' }), 'zh');
+    assert.equal(resolveCliLocale(undefined, { LC_ALL: 'C', LANG: 'zh_CN.UTF-8' }), 'en');
+    assert.equal(resolveCliLocale('en', { LC_ALL: 'zh_CN.UTF-8' }), 'en');
+    assert.equal(resolveCliLocale('zh', { LC_ALL: 'C' }), 'zh');
   });
 });
 
@@ -150,11 +153,17 @@ void describe('CLI and TUI language switching', () => {
     assert.doesNotMatch(getCliMessages('en').switchDone('a', 'b', 'keyring'), /plaintext/);
   });
 
-  void it('keeps English help by default even under Chinese system LANG', async () => {
-    const out = await runCliIsolated(['--help'], { env: { LANG: 'zh_CN.UTF-8', LC_ALL: 'zh_CN.UTF-8' } });
-    assert.equal(out.includes('Offline account switching for OpenAI Codex CLI'), true);
-    assert.equal(out.includes('--lang'), true);
-    assert.equal(out.includes('--quota'), true);
+  void it('auto-detects Chinese help from LANG while honoring LC_ALL=C and --lang en overrides', async () => {
+    const autoZh = await runCliIsolated(['--help'], { env: { LANG: 'zh_CN.UTF-8' } });
+    assert.equal(autoZh.includes('离线切换 OpenAI Codex CLI 账号'), true);
+    assert.equal(autoZh.includes('--lang'), true);
+    assert.equal(autoZh.includes('--quota'), true);
+
+    const lcAllEn = await runCliIsolated(['--help'], { env: { LC_ALL: 'C', LANG: 'zh_CN.UTF-8' } });
+    assert.equal(lcAllEn.includes('Offline account switching for OpenAI Codex CLI'), true);
+
+    const flagEn = await runCliIsolated(['--help', '--lang', 'en'], { env: { LC_ALL: 'zh_CN.UTF-8' } });
+    assert.equal(flagEn.includes('Offline account switching for OpenAI Codex CLI'), true);
   });
 
   void it('renders aligned Chinese help, list, and doctor output while keeping JSON unchanged', async () => {
@@ -182,7 +191,7 @@ void describe('CLI and TUI language switching', () => {
     assert.deepEqual(parsed.accounts, []);
   });
 
-  void it('launches interactive TUI in English by default and Chinese with --lang zh', async () => {
+  void it('auto-detects Chinese TUI from LANG and honors LC_ALL=C and explicit --lang overrides', async () => {
     const runTuiOnce = async (argv: readonly string[], env: NodeJS.ProcessEnv, waitFor: string): Promise<string> => {
       const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gpt-switch-tui-i18n-'));
       try {
@@ -236,11 +245,34 @@ void describe('CLI and TUI language switching', () => {
       }
     };
 
-    const enOut = await runTuiOnce([], { LANG: 'zh_CN.UTF-8', TERM: 'xterm-256color', REDUCED_MOTION: '1' }, 'Active');
-    assert.equal(enOut.includes('Active'), true);
-    assert.equal(enOut.includes('al***@acme.example [pro]'), true);
+    const autoZhOut = await runTuiOnce(
+      [],
+      { LANG: 'zh_CN.UTF-8', TERM: 'xterm-256color', REDUCED_MOTION: '1' },
+      '当前  ● work',
+    );
+    assert.equal(autoZhOut.includes('当前  ● work'), true);
+    assert.equal(autoZhOut.includes('[q] 退出'), true);
 
-    const zhOut = await runTuiOnce(['--lang', 'zh'], { TERM: 'xterm-256color', REDUCED_MOTION: '1' }, '当前  ● work');
+    const lcAllEnOut = await runTuiOnce(
+      [],
+      { LC_ALL: 'C', LANG: 'zh_CN.UTF-8', TERM: 'xterm-256color', REDUCED_MOTION: '1' },
+      'Active',
+    );
+    assert.equal(lcAllEnOut.includes('Active'), true);
+    assert.equal(lcAllEnOut.includes('al***@acme.example [pro]'), true);
+
+    const flagEnOut = await runTuiOnce(
+      ['--lang', 'en'],
+      { LANG: 'zh_CN.UTF-8', TERM: 'xterm-256color', REDUCED_MOTION: '1' },
+      'Active',
+    );
+    assert.equal(flagEnOut.includes('Active'), true);
+
+    const zhOut = await runTuiOnce(
+      ['--lang', 'zh'],
+      { LC_ALL: 'C', TERM: 'xterm-256color', REDUCED_MOTION: '1' },
+      '当前  ● work',
+    );
     assert.equal(zhOut.includes('当前  ● work'), true);
     assert.equal(zhOut.includes('[q] 退出'), true);
   });

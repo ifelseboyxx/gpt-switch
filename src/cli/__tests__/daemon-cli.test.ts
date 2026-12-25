@@ -15,7 +15,7 @@ import { runCli } from '../main.ts';
 import { renderTuiFrame, type TuiViewState } from '../tui-view.ts';
 import { runInteractiveTui } from '../tui.ts';
 import { stripAnsi, visibleLength } from '../ui-tokens.ts';
-import { makeFakeTtyStreams, makeTestChatGptSecret } from './tty.ts';
+import { makeFakeTtyStreams, makeTestChatGptSecret, runWithTtyWatchdog } from './tty.ts';
 
 function setupCli(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gpt-switch-daemon-cli-'));
@@ -58,7 +58,7 @@ function setupCli(t: TestContext) {
       stdout,
       stderr,
       isTTY: false,
-      env: { CODEX_HOME: codexHome, GPT_SWITCH_HOME: switchHome },
+      env: { CODEX_HOME: codexHome, GPT_SWITCH_HOME: switchHome, LC_ALL: 'C' },
       keyring,
       activeStore,
       service,
@@ -81,17 +81,21 @@ function setupCli(t: TestContext) {
 }
 
 void describe('Codex daemon CLI flags, output, and TUI restart flow', () => {
-  void it('parses --restart-daemon for use and rejects it on other commands', () => {
+  void it('parses --restart-daemon and --no-restart-daemon for supported commands and rejects invalid combos', () => {
     assert.equal(parseCliArgs([]).restartDaemon, false);
+    assert.equal(parseCliArgs([]).noRestartDaemon, false);
     const parsed = parseCliArgs(['use', 'work', '--force', '--restart-daemon']);
     assert.equal(parsed.command, 'use');
     assert.equal(parsed.restartDaemon, true);
     assert.equal(parseCliArgs(['-', '--restart-daemon']).restartDaemon, true);
-    assert.throws(() => parseCliArgs(['logout', '--restart-daemon']), /--restart-daemon requires use/);
-    assert.throws(() => parseCliArgs(['list', '--restart-daemon']), /--restart-daemon requires use/);
+    assert.equal(parseCliArgs(['logout', '--restart-daemon']).restartDaemon, true);
+    assert.equal(parseCliArgs(['add', '--restart-daemon']).restartDaemon, true);
+    assert.equal(parseCliArgs(['use', 'work', '--no-restart-daemon']).noRestartDaemon, true);
+    assert.throws(() => parseCliArgs(['list', '--restart-daemon']), /--restart-daemon requires/);
+    assert.throws(() => parseCliArgs(['remove', 'work', '--restart-daemon']), /--restart-daemon requires/);
   });
 
-  void it('surfaces daemon restart hints in CLI help, errors, warnings, and --restart-daemon output', async (t) => {
+  void it('auto-restarts lone daemon by default, respects --no-restart-daemon, and reports fallback hints', async (t) => {
     const h = setupCli(t);
     await h.activeStore.write(makeTestChatGptSecret('personal@example.com', { accountId: 'ws-p' }));
     await h.service.saveCurrentAccount({ alias: 'personal' });
@@ -99,22 +103,35 @@ void describe('Codex daemon CLI flags, output, and TUI restart flow', () => {
     await h.service.saveCurrentAccount({ alias: 'day25' });
 
     assert.match((await h.run(['--help'])).stdout, /--restart-daemon/);
+    assert.match((await h.run(['--help'])).stdout, /--no-restart-daemon/);
     assert.match((await h.run(['--help', '--lang', 'zh'])).stdout, /--restart-daemon/);
 
     h.setProcesses([
       { pid: 14740, kind: 'codex-daemon', command: '/Users/dev/.codex/packages/app-server-daemon/bin/codex' },
     ]);
-    const daemonOnlyBlockedZh = await h.run(['use', 'personal', '--lang', 'zh']);
-    assert.equal(daemonOnlyBlockedZh.code, 1);
-    assert.match(daemonOnlyBlockedZh.stderr, /codex-daemon/);
-    assert.match(daemonOnlyBlockedZh.stderr, /--restart-daemon/);
+    const daemonOnlyAutoZh = await h.run(['use', 'personal', '--lang', 'zh']);
+    assert.equal(daemonOnlyAutoZh.code, 0, daemonOnlyAutoZh.stderr);
+    assert.match(daemonOnlyAutoZh.stdout, /已重启 Codex daemon/);
+
+    const daemonOnlyOptOutZh = await h.run(['use', 'day25', '--no-restart-daemon', '--lang', 'zh']);
+    assert.equal(daemonOnlyOptOutZh.code, 1);
+    assert.match(daemonOnlyOptOutZh.stderr, /codex-daemon/);
+    assert.match(daemonOnlyOptOutZh.stderr, /--no-restart-daemon/);
+    assert.match(daemonOnlyOptOutZh.stderr, /--force/);
+    assert.doesNotMatch(daemonOnlyOptOutZh.stderr, /--restart-daemon/);
+
+    const daemonOnlyOptOutEn = await h.run(['use', 'day25', '--no-restart-daemon']);
+    assert.equal(daemonOnlyOptOutEn.code, 1);
+    assert.match(daemonOnlyOptOutEn.stderr, /codex-daemon/);
+    assert.match(daemonOnlyOptOutEn.stderr, /remove --no-restart-daemon/);
+    assert.doesNotMatch(daemonOnlyOptOutEn.stderr, /--restart-daemon/);
 
     h.setProcesses([
       { pid: 14740, kind: 'codex-daemon', command: '/Users/dev/.codex/packages/app-server-daemon/bin/codex' },
       { pid: 16664, kind: 'codex-cli', command: 'codex' },
     ]);
 
-    const blockedZh = await h.run(['use', 'personal', '--lang', 'zh']);
+    const blockedZh = await h.run(['use', 'day25', '--lang', 'zh']);
     assert.equal(blockedZh.code, 1);
     assert.match(blockedZh.stderr, /codex-daemon/);
     assert.match(blockedZh.stderr, /codex-cli/);
@@ -130,16 +147,22 @@ void describe('Codex daemon CLI flags, output, and TUI restart flow', () => {
     assert.match(blockedLogoutZh.stderr, /codex-daemon/);
     assert.doesNotMatch(blockedLogoutZh.stderr, /--restart-daemon/);
 
-    const forceOnly = await h.run(['use', 'personal', '--force']);
-    assert.equal(forceOnly.code, 0);
-    assert.match(forceOnly.stdout, /Exit and reopen Codex CLI/);
-    assert.match(forceOnly.stdout, /overwrite the new login/);
-    assert.match(forceOnly.stdout, /codex app-server daemon restart/);
+    const forceDefault = await h.run(['use', 'day25', '--force']);
+    assert.equal(forceDefault.code, 0);
+    assert.match(forceDefault.stdout, /Restarted Codex daemon\./);
+    assert.match(forceDefault.stdout, /Exit and reopen Codex CLI/);
+    assert.doesNotMatch(forceDefault.stdout, /codex app-server daemon restart/);
 
-    const forceOnlyZh = await h.run(['use', 'day25', '--force', '--lang', 'zh']);
-    assert.equal(forceOnlyZh.code, 0);
-    assert.match(forceOnlyZh.stdout, /请立即退出并重新打开 Codex CLI/);
-    assert.doesNotMatch(forceOnlyZh.stdout, /切换后请重启/);
+    const forceOptOut = await h.run(['use', 'personal', '--force', '--no-restart-daemon']);
+    assert.equal(forceOptOut.code, 0);
+    assert.match(forceOptOut.stdout, /Exit and reopen Codex CLI/);
+    assert.match(forceOptOut.stdout, /overwrite the new login/);
+    assert.match(forceOptOut.stdout, /codex app-server daemon restart/);
+
+    const forceOptOutZh = await h.run(['use', 'day25', '--force', '--no-restart-daemon', '--lang', 'zh']);
+    assert.equal(forceOptOutZh.code, 0);
+    assert.match(forceOptOutZh.stdout, /请立即退出并重新打开 Codex CLI/);
+    assert.doesNotMatch(forceOptOutZh.stdout, /切换后请重启/);
 
     const withRestart = await h.run(['use', 'personal', '--force', '--restart-daemon']);
     assert.equal(withRestart.code, 0);
@@ -180,14 +203,20 @@ void describe('Codex daemon CLI flags, output, and TUI restart flow', () => {
       stderr.on('data', (chunk: Buffer) => {
         text += chunk.toString('utf8');
       });
-      const code = await runCli([...argv, '--no-color'], {
-        stdin,
-        stdout,
-        stderr,
-        isTTY: true,
-        service: h.service,
-        activeStore: h.activeStore,
-      });
+      const code = await runWithTtyWatchdog(
+        input,
+        () => text,
+        () =>
+          runCli([...argv, '--no-color'], {
+            stdin,
+            stdout,
+            stderr,
+            isTTY: true,
+            env: { LC_ALL: 'C' },
+            service: h.service,
+            activeStore: h.activeStore,
+          }),
+      );
       return { code, text };
     };
 
@@ -281,7 +310,7 @@ void describe('Codex daemon CLI flags, output, and TUI restart flow', () => {
               kind: 'confirm-switch-running',
               target: work,
               processes: item.processes,
-              autoSaveUnsaved: false,
+              unsavedPolicy: 'none',
               expectedActiveFingerprint: null,
             },
           },
@@ -357,15 +386,22 @@ void describe('Codex daemon CLI flags, output, and TUI restart flow', () => {
     assert.deepEqual(h.counts(), { appRestarts: 1, daemonRestarts: 1 });
   });
 
-  void it('warns in the picker and on exit when f forces a switch without restarting', async (t) => {
+  void it('restarts running daemon on [f] force switch and warns with fallback command if restart fails', async (t) => {
     const h = await openPicker(t, [daemon, cli]);
     await h.press('1');
     assert.match(await h.press('\r'), /\[f\] Force switch/);
-    const result = await h.press('f');
-    assert.match(result, /! Switched second -> first .* Exit and reopen Codex CLI/);
-    assert.match(result, /codex app-server daemon restart/);
-    assert.deepEqual(h.counts(), { appRestarts: 0, daemonRestarts: 0 });
-    assert.match(await h.press('q'), /^! Switched second -> first .*codex app-server daemon restart/);
+    const restarted = await h.press('f');
+    assert.match(restarted, /! Switched second -> first .* restarted daemon .* Exit and reopen Codex CLI/);
+    assert.doesNotMatch(restarted, /codex app-server daemon restart/);
+    assert.deepEqual(h.counts(), { appRestarts: 0, daemonRestarts: 1 });
+
+    h.setDaemonResult({ restarted: false, reason: 'daemon timeout' });
+    await h.press('2');
+    assert.match(await h.press('\r'), /\[f\] Force switch/);
+    const failedRestart = await h.press('f');
+    const unwrapped = stripAnsi(failedRestart).replace(/\n│\s+/g, ' ');
+    assert.match(unwrapped, /! Switched first -> second .*codex app-server daemon restart.*Exit and reopen Codex CLI/);
+    assert.match(await h.press('q'), /^! Switched first -> second .*codex app-server daemon restart/);
   });
 
   void it('stops before writing when a foreground process appears or the recheck fails', async (t) => {

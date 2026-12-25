@@ -1,6 +1,9 @@
 import { PassThrough } from 'node:stream';
 
-export function makeFakeTtyStreams(): {
+export function makeFakeTtyStreams(
+  columns: number = 100,
+  rows: number = 30,
+): {
   readonly stdin: NodeJS.ReadStream;
   readonly stdout: NodeJS.WriteStream;
   readonly input: PassThrough;
@@ -18,10 +21,42 @@ export function makeFakeTtyStreams(): {
   }) as unknown as NodeJS.ReadStream;
   const stdout = Object.assign(output, {
     isTTY: true,
-    columns: 100,
-    rows: 30,
+    columns,
+    rows,
   }) as unknown as NodeJS.WriteStream;
   return { stdin, stdout, input, output };
+}
+
+export async function runWithTtyWatchdog<T>(
+  input: PassThrough,
+  getOutput: () => string,
+  fn: () => Promise<T>,
+  timeoutMs: number = 4000,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timedOut = false;
+  const runPromise = fn();
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      const tail = getOutput().slice(-400);
+      reject(new Error(`TTY prompt timed out after ${timeoutMs}ms. Last output: ${JSON.stringify(tail)}`));
+      if (!input.destroyed) {
+        if (!input.writableEnded) input.write('\u0003');
+        input.end();
+        input.destroy();
+      }
+    }, timeoutMs);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([runPromise, timeoutPromise]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (timedOut) {
+      await Promise.race([runPromise.catch(() => undefined), new Promise((r) => setTimeout(r, 100).unref())]);
+    }
+  }
 }
 
 export function makeTestJwt(payload: Record<string, unknown>): string {

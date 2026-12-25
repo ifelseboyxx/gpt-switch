@@ -4,7 +4,7 @@ export declare function runCli(argv: readonly string[], deps?: CliRuntimeDeps): 
 export declare function createCodexActiveStore(options: CodexActiveStoreOptions): CodexActiveStore;
 export declare function resolveCodexStoreMode(codexHome: string, env?: NodeJS.ProcessEnv): CodexStoreMode;
 export declare const APP_NAME = "gpt-switch";
-export declare const APP_VERSION = "0.4.0";
+export declare const APP_VERSION = "0.5.0";
 export declare const CODEX_KEYRING_SERVICE = "Codex Auth";
 export declare const VAULT_KEYRING_SERVICE = "gpt-switch-vault";
 export declare function computeCodexKeyringAccount(codexHome: string): string;

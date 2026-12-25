@@ -11,7 +11,15 @@ import { readVaultSecret } from '../keyring/chunked.ts';
 import { detectRunningCodexProcesses } from '../process/detector.ts';
 import { formatProcessIdentifier } from '../process/policy.ts';
 import { findAccountByCredential, readAccountIndexSync } from '../store/account-store.ts';
-import type { AccountRecord, CodexActiveStoreHealth, DoctorCheck, DoctorDeps, DoctorReport } from '../types.ts';
+import type {
+  AccountRecord,
+  CliLocale,
+  CodexActiveStoreHealth,
+  DoctorCheck,
+  DoctorDeps,
+  DoctorReport,
+} from '../types.ts';
+import { type DoctorMessages, getDoctorMessages } from './doctor-messages.ts';
 import { assertVaultIdentityMatches, matchesVaultFingerprints } from './guards.ts';
 
 const STORE_DIAGNOSTIC_MAX_CHARS = 320;
@@ -21,16 +29,21 @@ const HELPER_COMMANDS: Readonly<Record<string, readonly string[]>> = {
   win32: ['powershell.exe', 'tasklist'],
 };
 
-export function buildHelperBinaryCheck(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): DoctorCheck {
+export function buildHelperBinaryCheck(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  locale: CliLocale = 'en',
+): DoctorCheck {
+  const m = getDoctorMessages(locale);
   const resolved = [...(HELPER_COMMANDS[platform] ?? []), CODEX_BIN].map(
-    (name) => `${name}=${resolveTrustedCommand(name, env, platform) ?? 'not found'}`,
+    (name) => `${name}=${resolveTrustedCommand(name, env, platform) ?? m.helperNotFound}`,
   );
   const { rejected } = partitionPathEntries(env, platform);
   if (rejected.length === 0) {
     return {
       id: 'helper-binaries',
       severity: 'ok',
-      summary: 'Helper binaries resolve from absolute locations only',
+      summary: m.helperOkSummary,
       detail: resolved.join(', '),
     };
   }
@@ -38,8 +51,8 @@ export function buildHelperBinaryCheck(env: NodeJS.ProcessEnv, platform: NodeJS.
   return {
     id: 'helper-binaries',
     severity: 'warn',
-    summary: `PATH contains ${rejected.length} relative or empty entr${rejected.length === 1 ? 'y' : 'ies'}; gpt-switch ignores them`,
-    detail: `Ignored PATH entries: ${shown}. Resolved: ${resolved.join(', ')}. Remove relative entries from PATH.`,
+    summary: m.helperWarnSummary(rejected.length),
+    detail: m.helperWarnDetail(shown, resolved.join(', ')),
   };
 }
 
@@ -54,15 +67,15 @@ function resolveScopedSwitchHome(
   return resolveSwitchHome({ ...env, [CODEX_HOME_ENV]: codexHome });
 }
 
-function buildCodexStoreCheck(storeHealth: CodexActiveStoreHealth): DoctorCheck {
+function buildCodexStoreCheck(storeHealth: CodexActiveStoreHealth, m: DoctorMessages): DoctorCheck {
   if (!storeHealth.ok) {
     return {
       id: 'codex-store',
       severity: 'fail',
-      summary: `Codex credential store (${storeHealth.mode}) unavailable`,
+      summary: m.storeUnavailableSummary(storeHealth.mode),
       detail: sanitizeDiagnosticText(
-        storeHealth.detail,
-        'Codex credential store check failed.',
+        m.storeUnavailableDetail(storeHealth.detail),
+        m.storeUnavailableFallback,
         STORE_DIAGNOSTIC_MAX_CHARS,
       ),
     };
@@ -76,25 +89,25 @@ function buildCodexStoreCheck(storeHealth: CodexActiveStoreHealth): DoctorCheck 
     return {
       id: 'codex-store',
       severity: 'warn',
-      summary: `Codex credential store (${storeHealth.mode}) has both keyring entry and auth.json`,
-      detail: `Both OS keyring (${storeHealth.keyringAccount}) and ${authPath} are present. Keyring takes precedence in "${storeHealth.mode}" mode; remove stale auth.json or re-switch with "gpt-switch use".`,
+      summary: m.storeSplitBrainSummary(storeHealth.mode),
+      detail: m.storeSplitBrainDetail(storeHealth.mode, storeHealth.keyringAccount, authPath),
     };
   }
   return {
     id: 'codex-store',
     severity: 'ok',
-    summary: `Codex credential store (${storeHealth.mode}) ready`,
-    detail: sanitizeDiagnosticText(storeHealth.detail, 'Codex credential store ready.', STORE_DIAGNOSTIC_MAX_CHARS),
+    summary: m.storeReadySummary(storeHealth.mode),
+    detail: sanitizeDiagnosticText(m.storeReadyDetail(storeHealth), m.storeReadyFallback, STORE_DIAGNOSTIC_MAX_CHARS),
   };
 }
 
-function buildSwitchHomeCheck(switchHome: string): DoctorCheck {
+function buildSwitchHomeCheck(switchHome: string, m: DoctorMessages): DoctorCheck {
   const homeStat = lstatIfPresentSync(switchHome);
   if (homeStat?.isSymbolicLink()) {
     return {
       id: 'switch-home',
       severity: 'fail',
-      summary: 'Switch home directory is a symlink (rejected for security)',
+      summary: m.switchHomeSymlink,
       detail: switchHome,
     };
   }
@@ -102,7 +115,7 @@ function buildSwitchHomeCheck(switchHome: string): DoctorCheck {
     return {
       id: 'switch-home',
       severity: 'fail',
-      summary: 'Switch home path exists but is not a directory',
+      summary: m.switchHomeNotDir,
       detail: switchHome,
     };
   }
@@ -112,14 +125,14 @@ function buildSwitchHomeCheck(switchHome: string): DoctorCheck {
     return {
       id: 'switch-home',
       severity: 'fail',
-      summary: 'Switch home ancestor path failed security boundary check',
+      summary: m.switchHomeAncestorFail,
       detail: sanitizeDiagnosticText(err instanceof Error ? err.message : String(err), switchHome),
     };
   }
   return {
     id: 'switch-home',
     severity: 'ok',
-    summary: homeStat === null ? 'Switch home will be created on first save (mode 0700)' : 'Switch home directory OK',
+    summary: homeStat === null ? m.switchHomeCreateOnSave : m.switchHomeOk,
     detail: switchHome,
   };
 }
@@ -128,6 +141,8 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   const env = deps.env ?? process.env;
   const platform = deps.platform ?? process.platform;
   const nodeVersion = deps.nodeVersion ?? process.versions.node;
+  const locale = deps.locale ?? 'en';
+  const m = getDoctorMessages(locale);
   const activeStore =
     deps.activeStore ??
     createCodexActiveStore({
@@ -144,12 +159,12 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
 
   if (isSupportedNodeVersion(nodeVersion)) {
-    checks.push({ id: 'runtime-node', severity: 'ok', summary: `Node ${nodeVersion} satisfies ${NODE_RANGE_LABEL}` });
+    checks.push({ id: 'runtime-node', severity: 'ok', summary: m.nodeSatisfies(nodeVersion, NODE_RANGE_LABEL) });
   } else {
     checks.push({
       id: 'runtime-node',
       severity: 'fail',
-      summary: `Node ${nodeVersion} does not satisfy ${NODE_RANGE_LABEL}`,
+      summary: m.nodeUnsupported(nodeVersion, NODE_RANGE_LABEL),
     });
   }
 
@@ -157,17 +172,17 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   checks.push({
     id: 'keyring-health',
     severity: keyringHealth.ok ? 'ok' : 'fail',
-    summary: keyringHealth.backend,
+    summary: m.keyringSummary(keyringHealth.backend, keyringHealth.ok),
     detail: sanitizeDiagnosticText(
-      keyringHealth.detail,
-      keyringHealth.ok ? 'Keyring accessible.' : 'Keyring unavailable.',
+      m.keyringDetail(keyringHealth.detail, keyringHealth.ok),
+      m.keyringDetailFallback(keyringHealth.ok),
     ),
   });
 
   const storeHealth = await activeStore.checkHealth();
-  checks.push(buildCodexStoreCheck(storeHealth));
-  checks.push(buildSwitchHomeCheck(switchHome));
-  checks.push(buildHelperBinaryCheck(env, platform));
+  checks.push(buildCodexStoreCheck(storeHealth, m));
+  checks.push(buildSwitchHomeCheck(switchHome, m));
+  checks.push(buildHelperBinaryCheck(env, platform, locale));
 
   let accounts: readonly AccountRecord[] = [];
   try {
@@ -176,15 +191,15 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
     checks.push({
       id: 'account-index',
       severity: 'ok',
-      summary: `Sanitized account index valid (${accounts.length} saved account${accounts.length === 1 ? '' : 's'})`,
+      summary: m.indexOkSummary(accounts.length),
       detail: resolveIndexPath(switchHome),
     });
   } catch (err: unknown) {
     checks.push({
       id: 'account-index',
       severity: 'fail',
-      summary: 'Account index unreadable or invalid',
-      detail: sanitizeDiagnosticText(err instanceof Error ? err.message : String(err), 'Account index error.'),
+      summary: m.indexFailSummary,
+      detail: sanitizeDiagnosticText(err instanceof Error ? err.message : String(err), m.indexFailFallback),
     });
   }
 
@@ -195,8 +210,8 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
         checks.push({
           id: 'active-session',
           severity: 'warn',
-          summary: `No active Codex session found (${activeStore.mode} store)`,
-          detail: 'Sign in with "codex login" or switch to a saved account with "gpt-switch use".',
+          summary: m.activeEmptySummary(activeStore.mode),
+          detail: m.activeEmptyDetail,
         });
       } else {
         const decoded = decodeCodexCredentialOffline(activeRead.raw);
@@ -206,18 +221,16 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
           checks.push({
             id: 'active-session',
             severity: 'warn',
-            summary: `Active session (${label}) via ${activeRead.location} is not yet saved in vault`,
-            detail: 'Run "gpt-switch save" to archive it safely.',
+            summary: m.activeUnsavedSummary(label, activeRead.location),
+            detail: m.activeUnsavedDetail,
           });
         } else {
           const drifted = matched.payloadFingerprint !== decoded.payloadFingerprint;
           checks.push({
             id: 'active-session',
             severity: 'ok',
-            summary: `Active session matched saved account "${matched.alias}" (${label}) via ${activeRead.location}`,
-            ...(drifted
-              ? { detail: 'Active token has refreshed since last save; will auto-sync on next switch.' }
-              : {}),
+            summary: m.activeMatchedSummary(matched.alias, label, activeRead.location),
+            ...(drifted ? { detail: m.activeDriftedDetail } : {}),
           });
         }
       }
@@ -225,11 +238,8 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       checks.push({
         id: 'active-session',
         severity: 'fail',
-        summary: 'Failed to inspect active Codex credential',
-        detail: sanitizeDiagnosticText(
-          err instanceof Error ? err.message : String(err),
-          'Active credential check error.',
-        ),
+        summary: m.activeFailSummary,
+        detail: sanitizeDiagnosticText(err instanceof Error ? err.message : String(err), m.activeFailFallback),
       });
     }
   }
@@ -241,22 +251,22 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       try {
         rawVault = await readVaultSecret(deps.keyring, vaultService, acc.id);
       } catch {
-        issues.push(`"${acc.alias}" (unreadable, check keyring access and chunk integrity)`);
+        issues.push(m.vaultIssueUnreadable(acc.alias));
         continue;
       }
       if (rawVault === null) {
-        issues.push(`"${acc.alias}" (missing)`);
+        issues.push(m.vaultIssueMissing(acc.alias));
         continue;
       }
       const decoded = decodeCodexCredentialOffline(decodeMacosHexJsonIfNeeded(rawVault));
       try {
         assertVaultIdentityMatches(acc, decoded);
       } catch {
-        issues.push(`"${acc.alias}" (identity mismatch)`);
+        issues.push(m.vaultIssueIdentity(acc.alias));
         continue;
       }
       if (!matchesVaultFingerprints(acc, decoded)) {
-        issues.push(`"${acc.alias}" (fingerprint mismatch)`);
+        issues.push(m.vaultIssueFingerprint(acc.alias));
       }
     }
 
@@ -264,14 +274,14 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       checks.push({
         id: 'vault-integrity',
         severity: 'fail',
-        summary: `Vault integrity issues in ${issues.length} of ${accounts.length} saved account${accounts.length === 1 ? '' : 's'}`,
-        detail: `${issues.join(', ')}. For each missing or mismatched backup, sign in to that account and run "gpt-switch save".`,
+        summary: m.vaultFailSummary(issues.length, accounts.length),
+        detail: m.vaultFailDetail(issues),
       });
     } else {
       checks.push({
         id: 'vault-integrity',
         severity: 'ok',
-        summary: `All ${accounts.length} vaulted keyring slot${accounts.length === 1 ? '' : 's'} verified`,
+        summary: m.vaultOkSummary(accounts.length),
       });
     }
   }
@@ -284,24 +294,22 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       checks.push({
         id: 'running-processes',
         severity: 'warn',
-        summary: `Detected ${running.length} running Codex process${running.length === 1 ? '' : 'es'}`,
-        detail: hasDaemon
-          ? `${detailList}. If you switched without restarting the daemon, run "codex app-server daemon restart".`
-          : detailList,
+        summary: m.processesWarnSummary(running.length),
+        detail: hasDaemon ? m.processesWarnDetailWithDaemon(detailList) : detailList,
       });
     } else {
       checks.push({
         id: 'running-processes',
         severity: 'ok',
-        summary: 'No running Codex processes detected',
+        summary: m.processesOkSummary,
       });
     }
   } catch (err: unknown) {
     checks.push({
       id: 'running-processes',
       severity: 'warn',
-      summary: 'Unable to probe running Codex processes',
-      detail: sanitizeDiagnosticText(err instanceof Error ? err.message : String(err), 'Process probe failed.'),
+      summary: m.processesProbeFailSummary,
+      detail: sanitizeDiagnosticText(err instanceof Error ? err.message : String(err), m.processesProbeFailFallback),
     });
   }
 

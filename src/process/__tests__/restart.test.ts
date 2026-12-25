@@ -97,5 +97,18 @@ void describe('spaced path detection, exhaustive policy, and daemon stop exit po
     });
     assert.equal(timedOut.stopped, false);
     assert.match(timedOut.reason ?? '', /did not exit/i);
+
+    let capturedTimeoutMs = 0;
+    const defaultTimeoutRes = await stopCodexDaemon([daemon], {
+      codexHome: '/tmp/home-a',
+      platform: 'darwin',
+      waitMs: 0,
+      runCommand: (_cmd, _args, opts) => {
+        capturedTimeoutMs = opts?.timeoutMs ?? 0;
+        return Promise.resolve({ code: 0, stdout: '', stderr: '' });
+      },
+    });
+    assert.equal(defaultTimeoutRes.stopped, true);
+    assert.ok(capturedTimeoutMs >= 20_000, `expected daemon stop default timeout >= 20000ms, got ${capturedTimeoutMs}`);
   });
 });

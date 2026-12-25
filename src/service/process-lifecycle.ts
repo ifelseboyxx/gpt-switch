@@ -1,7 +1,8 @@
 import { sanitizeDiagnosticText } from '../core/guards.ts';
 import { relaunchDesktopApp, startCodexDaemon, stopCodexDaemon, stopDesktopAppGracefully } from '../process/restart.ts';
-import type { RunningProcessInfo, SwitchAccountOptions, SwitcherServiceDeps } from '../types.ts';
+import type { RunningProcessInfo, SwitchAccountOptions, SwitchAccountResult, SwitcherServiceDeps } from '../types.ts';
 import { AccountError, withUnrecoveredProcesses } from './account-error.ts';
+import { isRestartRequested } from './guards.ts';
 
 export type LifecycleTarget = 'app' | 'daemon';
 
@@ -73,10 +74,10 @@ export function createProcessLifecycle(
     options: SwitchAccountOptions,
   ): Promise<TargetStopState> => {
     const desktop = target === 'app';
-    const requested = desktop ? options.restartApp : options.restartDaemon;
-    if (!requested || running === null) return { mode: 'skip' };
+    const policy = desktop ? options.restartApp : options.restartDaemon;
+    if (!isRestartRequested(policy) || running === null) return { mode: 'skip' };
     if (!running.some((p) => p.kind === `codex-${target}`)) {
-      if (options.ignoreMissingRestartTargets === true) return { mode: 'skip' };
+      if (policy === 'if-running' || options.ignoreMissingRestartTargets === true) return { mode: 'skip' };
       return {
         mode: 'failed',
         reason: desktop ? 'No running desktop app detected. Open Codex manually.' : 'No running Codex daemon detected.',
@@ -180,5 +181,44 @@ export function createProcessLifecycle(
     },
 
     recoverStopped,
+  };
+}
+
+export async function runWithStopRecovery<T>(
+  lifecycle: ProcessLifecycleController,
+  stopState: PreWriteStopState,
+  options: SwitchAccountOptions,
+  work: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await work();
+  } catch (err: unknown) {
+    if (stopState.stoppedAny) {
+      const unrecovered = await lifecycle.recoverStopped(stopState, options);
+      throw withUnrecoveredProcesses(err, unrecovered);
+    }
+    throw err;
+  }
+}
+
+export function buildSwitchRestartFields(
+  running: readonly RunningProcessInfo[] | null,
+  outcomes: PostCommitStartOutcome,
+): Pick<
+  SwitchAccountResult,
+  | 'runningProcesses'
+  | 'processProbeFailed'
+  | 'appRestarted'
+  | 'appRestartReason'
+  | 'daemonRestarted'
+  | 'daemonRestartReason'
+> {
+  return {
+    runningProcesses: running ?? [],
+    ...(running === null ? { processProbeFailed: true as const } : {}),
+    appRestarted: outcomes.app.restarted,
+    ...(outcomes.app.reason !== undefined ? { appRestartReason: outcomes.app.reason } : {}),
+    daemonRestarted: outcomes.daemon.restarted,
+    ...(outcomes.daemon.reason !== undefined ? { daemonRestartReason: outcomes.daemon.reason } : {}),
   };
 }

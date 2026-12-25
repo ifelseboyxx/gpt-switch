@@ -1,6 +1,6 @@
 {
   "name": "gpt-switch",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Switch Codex CLI accounts offline and check quota on demand.",
   "keywords": [
     "account-switcher",
@@ -56,7 +56,7 @@
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --test \"src/**/__tests__/*.test.{ts,mts}\" \"tests/**/*.test.{ts,mts}\"",
+    "test": "node --test --test-timeout=30000 \"src/**/__tests__/*.test.{ts,mts}\" \"tests/**/*.test.{ts,mts}\"",
     "validate": "node scripts/validate-all.mts",
     "check:fast": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm validate",
     "verify": "node scripts/verify.mts",

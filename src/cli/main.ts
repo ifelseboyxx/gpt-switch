@@ -1,9 +1,18 @@
 import { APP_NAME, APP_VERSION } from '../core/constants.ts';
 import { createPlatformKeyring } from '../keyring/index.ts';
+import { DEFAULT_DAEMON_RESTART_POLICY } from '../process/policy.ts';
 import { runDoctor } from '../service/doctor.ts';
 import { resolveSavedAccount, resolveSwitchTarget } from '../service/guards.ts';
 import { createAccountSwitcherService } from '../service/switcher.ts';
-import type { CliLocale, CliRuntimeDeps, RefreshQuotaResult, SwitchGuardPrompt } from '../types.ts';
+import type {
+  CliLocale,
+  CliRuntimeDeps,
+  ParsedCliArgs,
+  ProcessRestartPolicy,
+  RefreshQuotaResult,
+  RunningProcessInfo,
+  SwitchGuardPrompt,
+} from '../types.ts';
 import { parseCliArgs } from './args.ts';
 import { formatDiagnostic } from './diagnostics.ts';
 import {
@@ -28,7 +37,7 @@ import {
 } from './i18n.ts';
 import { detectTerminalLogoMode } from './logo.ts';
 import { createInlineSpinner, isReducedMotion } from './motion.ts';
-import { askYesNo } from './prompts.ts';
+import { askUnsavedAction, askYesNo } from './prompts.ts';
 import { formatQuotaDetailLine, formatQuotaReport } from './quota-format.ts';
 import { runInteractiveTui } from './tui.ts';
 import { GLYPH, danger, formatIdentity, formatSessionIdentity, muted, warning } from './ui-tokens.ts';
@@ -45,20 +54,36 @@ function shouldUseColor(noColorFlag: boolean, isTTY: boolean, env: NodeJS.Proces
   return isTTY;
 }
 
+function resolveCliDaemonPolicy(parsed: ParsedCliArgs): ProcessRestartPolicy {
+  if (parsed.noRestartDaemon) return false;
+  return parsed.restartDaemon ? true : DEFAULT_DAEMON_RESTART_POLICY;
+}
+
+function sanitizeJsonProcesses(
+  processes: readonly RunningProcessInfo[] | undefined,
+): Array<{ readonly pid: number; readonly kind: RunningProcessInfo['kind']; readonly host?: string }> | undefined {
+  if (processes === undefined) return undefined;
+  return processes.map(({ pid, kind, host }) => ({
+    pid,
+    kind,
+    ...(host !== undefined ? { host } : {}),
+  }));
+}
+
 export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {}): Promise<number> {
   const stdin = deps.stdin ?? process.stdin;
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
   const env = deps.env ?? process.env;
   let color = false;
-  let locale: CliLocale = 'en';
+  let locale: CliLocale = resolveCliLocale(undefined, env);
   try {
     const parsed = parseCliArgs(argv);
     const interactiveOutput = parsed.command === 'add' && parsed.json ? stderr : stdout;
     const isTTY =
       deps.isTTY ??
       (Boolean((interactiveOutput as NodeJS.WriteStream).isTTY) && Boolean((stdin as NodeJS.ReadStream).isTTY));
-    locale = resolveCliLocale(parsed.lang);
+    locale = resolveCliLocale(parsed.lang, env);
     const c = getCliMessages(locale);
     color = shouldUseColor(parsed.noColor, isTTY, env);
     const reducedMotion = isReducedMotion(env, color);
@@ -93,14 +118,17 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
             } else {
               const procs = prompt.processes ?? [];
               const details = formatProcessDetails(procs, t);
-              const managed =
-                parsed.command === 'use'
-                  ? procs.filter(
-                      (p) =>
-                        (parsed.restartApp && p.kind === 'codex-app') ||
-                        (parsed.restartDaemon && p.kind === 'codex-daemon'),
-                    )
-                  : [];
+              const manageDaemon =
+                !parsed.noRestartDaemon &&
+                (parsed.command === 'use' ||
+                  parsed.command === 'logout' ||
+                  parsed.command === 'add' ||
+                  (parsed.command === 'remove' && parsed.logout));
+              const managed = procs.filter(
+                (p) =>
+                  (parsed.command === 'use' && parsed.restartApp && p.kind === 'codex-app') ||
+                  (manageDaemon && p.kind === 'codex-daemon'),
+              );
               const unmanaged = procs.filter((p) => !managed.includes(p));
               if (managed.length > 0 && unmanaged.length === 0) {
                 notice = c.runningManagedOnly(details, formatProcessSummary(managed, t));
@@ -198,6 +226,7 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
         alias: parsed.alias ?? parsed.positionals[0],
         force: parsed.force,
         discardUnsaved: parsed.discardUnsaved,
+        restartDaemon: resolveCliDaemonPolicy(parsed),
         jsonOutput: parsed.json ? stdout : undefined,
         color,
         reducedMotion,
@@ -212,6 +241,7 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
 
       let expectedActiveFingerprint: string | null | undefined;
       let autoSaveUnsaved = false;
+      let discardUnsaved = parsed.discardUnsaved;
       if (isTTY && !parsed.json && !parsed.discardUnsaved) {
         const list = await service.listAccounts();
         const { status } = list;
@@ -224,25 +254,33 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
             destination === null
               ? c.promptSaveUnsavedLogout(identity)
               : c.promptSaveUnsavedSwitch(identity, destination.alias);
-          if (!(await askYesNo({ input: stdin, output: stdout }, prompt, true))) {
+          const choice = await askUnsavedAction({ input: stdin, output: stdout }, prompt, c.promptUnsavedHint);
+          if (choice === 'cancel') {
             stdout.write(`${muted(GLYPH.dot, color)} ${c.cancelled}\n`);
             return 1;
           }
           if (destination !== null) target = destination.id;
-          autoSaveUnsaved = true;
+          autoSaveUnsaved = choice === 'save';
+          discardUnsaved = choice === 'discard';
         }
       }
 
+      const daemonPolicy = resolveCliDaemonPolicy(parsed);
       const options = {
         force: parsed.force,
-        discardUnsaved: parsed.discardUnsaved,
+        discardUnsaved,
         autoSaveUnsaved,
         expectedActiveFingerprint,
+        restartDaemon: daemonPolicy,
       };
       if (parsed.command === 'logout') {
         const result = await service.logoutActiveAccount({ ...options, confirmProceed });
-        if (parsed.json) writeJson(stdout, result);
-        else stdout.write(formatLogoutResult(result, { color, locale }));
+        if (parsed.json) {
+          const sanitized = sanitizeJsonProcesses(result.runningProcesses);
+          writeJson(stdout, sanitized !== undefined ? { ...result, runningProcesses: sanitized } : result);
+        } else {
+          stdout.write(formatLogoutResult(result, { color, locale }));
+        }
         return 0;
       }
 
@@ -251,7 +289,6 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
         const result = await service.switchAccount(target, {
           ...options,
           restartApp: parsed.restartApp,
-          restartDaemon: parsed.restartDaemon,
           confirmProceed:
             confirmProceed !== undefined
               ? async (prompt) => {
@@ -275,11 +312,7 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
         if (parsed.json) {
           const jsonPayload = {
             ...result,
-            runningProcesses: result.runningProcesses.map(({ pid, kind, host }) => ({
-              pid,
-              kind,
-              ...(host !== undefined ? { host } : {}),
-            })),
+            runningProcesses: sanitizeJsonProcesses(result.runningProcesses) ?? [],
             ...(parsed.quota ? { quota: refreshed?.quota ?? null } : {}),
           };
           writeJson(stdout, jsonPayload);
@@ -322,20 +355,36 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
       if (isTTY && parsed.json && !parsed.force) {
         throw new Error(c.errRemoveJsonRequiresForce);
       }
+      let expectedActiveFingerprint: string | null | undefined;
       if (isTTY && !parsed.json && !parsed.force) {
         const list = await service.listAccounts();
         const found = resolveSavedAccount(list.accounts, target);
         const label = formatIdentity(found);
+        const willLogout = parsed.logout && list.status.matchedAccount?.id === found.id;
+        expectedActiveFingerprint = parsed.logout ? (list.status.credential?.payloadFingerprint ?? null) : undefined;
         target = found.id;
-        const confirmed = await askYesNo({ input: stdin, output: stdout }, c.promptConfirmRemove(label), false);
+        const question = willLogout ? c.promptConfirmRemoveLogout(label) : c.promptConfirmRemove(label);
+        const confirmed = await askYesNo({ input: stdin, output: stdout }, question, false);
         if (!confirmed) {
           stdout.write(`${muted(GLYPH.dot, color)} ${c.removalCancelled}\n`);
           return 1;
         }
       }
-      const result = await service.removeAccount(target);
+      const result = await service.removeAccount(
+        target,
+        parsed.logout
+          ? {
+              logout: true,
+              force: parsed.force,
+              expectedActiveFingerprint,
+              restartDaemon: resolveCliDaemonPolicy(parsed),
+              confirmProceed,
+            }
+          : undefined,
+      );
       if (parsed.json) {
-        writeJson(stdout, result);
+        const sanitized = sanitizeJsonProcesses(result.runningProcesses);
+        writeJson(stdout, sanitized !== undefined ? { ...result, runningProcesses: sanitized } : result);
       } else {
         stdout.write(formatRemoveResult(result, { color, locale }));
       }
@@ -345,7 +394,7 @@ export async function runCli(argv: readonly string[], deps: CliRuntimeDeps = {})
     const report =
       deps.runDoctorFn !== undefined
         ? await deps.runDoctorFn()
-        : await runDoctor({ keyring, activeStore: deps.activeStore, env });
+        : await runDoctor({ keyring, activeStore: deps.activeStore, env, locale });
     if (parsed.json) {
       writeJson(stdout, report);
     } else {

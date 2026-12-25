@@ -1,4 +1,4 @@
-import { analyzeRunningProcesses, hasOnlyDaemon } from '../process/policy.ts';
+import { analyzeRunningProcesses, DEFAULT_DAEMON_RESTART_POLICY, hasOnlyDaemon } from '../process/policy.ts';
 import { chooseDefaultAlias, isSameCredential } from '../service/guards.ts';
 import type { PreparedAddSession } from '../types.ts';
 import { formatDiagnostic } from './diagnostics.ts';
@@ -6,10 +6,17 @@ import { getCliMessages } from './i18n-cli.ts';
 import type { TuiMessages } from './i18n.ts';
 import { MOTION_TIMING } from './motion.ts';
 import type { ProcessProbeOutcome, TuiSessionContext } from './tui-actions.ts';
+import { unsavedPolicyToServiceOptions, type UnsavedPolicy } from './tui-view.ts';
 import { formatSessionIdentity } from './ui-tokens.ts';
 
+export interface StartGuidedAddOptions {
+  readonly force?: boolean;
+  readonly unsavedPolicy?: UnsavedPolicy;
+  readonly expectedActiveFingerprint?: string | null;
+}
+
 export interface GuidedAddController {
-  readonly startGuidedAdd: (opts?: { readonly force?: boolean }) => Promise<void>;
+  readonly startGuidedAdd: (opts?: StartGuidedAddOptions) => Promise<void>;
   readonly cancelGuidedAdd: () => Promise<void>;
   readonly isPreparingAdd: () => boolean;
   readonly cancelPendingAdd: () => void;
@@ -131,23 +138,38 @@ export function createGuidedAddController(
     }, MOTION_TIMING.addPollMs);
   };
 
-  const startGuidedAdd = async (opts: { readonly force?: boolean } = {}): Promise<void> => {
+  const startGuidedAdd = async (opts: StartGuidedAddOptions = {}): Promise<void> => {
     if (ctx.isClosed() || preparingAdd) return;
+    const { status } = ctx.getList();
+    if (opts.unsavedPolicy === undefined && status.signedIn && status.unsaved && status.credential !== null) {
+      ctx.setMode({
+        kind: 'confirm-unsaved',
+        action: { kind: 'add' },
+        expectedActiveFingerprint: status.credential.payloadFingerprint,
+        activeLabel: formatSessionIdentity(status.credential, t.currentSessionFallback),
+        suggestedAlias: ctx.suggestedSaveAlias() ?? 'account',
+      });
+      ctx.draw();
+      return;
+    }
+
     const mode = ctx.getMode();
+    const unsavedPolicy: UnsavedPolicy =
+      opts.unsavedPolicy ?? (mode.kind === 'confirm-add-running' ? mode.unsavedPolicy : 'none');
     const expectedActiveFingerprint =
-      mode.kind === 'confirm-add-running'
-        ? mode.expectedActiveFingerprint
-        : (ctx.getList().status.credential?.payloadFingerprint ?? null);
-    let manageDaemon = false;
+      opts.expectedActiveFingerprint !== undefined
+        ? opts.expectedActiveFingerprint
+        : mode.kind === 'confirm-add-running'
+          ? mode.expectedActiveFingerprint
+          : (status.credential?.payloadFingerprint ?? null);
     if (opts.force !== true) {
       const probe = await probeProcessesForAction();
       if (probe.cancelled) return;
       const guard = analyzeRunningProcesses(probe.processes, probe.probeFailed);
-      if (guard.kind === 'daemon-only') {
-        manageDaemon = true;
-      } else if (guard.kind !== 'clear') {
+      if (guard.kind !== 'clear' && guard.kind !== 'daemon-only') {
         ctx.setMode({
           kind: 'confirm-add-running',
+          unsavedPolicy,
           expectedActiveFingerprint,
           processes: probe.processes,
           probeFailed: probe.probeFailed,
@@ -172,24 +194,23 @@ export function createGuidedAddController(
       try {
         const prepared = await ctx.service.prepareAddAccount({
           force: opts.force === true,
-          autoSaveUnsaved: true,
+          ...unsavedPolicyToServiceOptions(unsavedPolicy),
           expectedActiveFingerprint,
-          ...(manageDaemon
-            ? {
-                restartDaemon: true,
-                ignoreMissingRestartTargets: true,
+          restartDaemon: DEFAULT_DAEMON_RESTART_POLICY,
+          ...(opts.force === true
+            ? {}
+            : {
                 confirmProceed: (prompt) =>
                   Promise.resolve(
                     prompt.reason === 'running-processes' &&
                       prompt.processes !== undefined &&
                       hasOnlyDaemon(prompt.processes),
                   ),
-                onPhase: (phase, detail) => {
-                  ctx.setMode({ kind: 'working', label: t.switchPhase(phase, detail) });
-                  ctx.draw();
-                },
-              }
-            : {}),
+              }),
+          onPhase: (phase, detail) => {
+            ctx.setMode({ kind: 'working', label: t.switchPhase(phase, detail) });
+            ctx.draw();
+          },
         });
         if (isAborted()) {
           await restoreLogin(prepared);

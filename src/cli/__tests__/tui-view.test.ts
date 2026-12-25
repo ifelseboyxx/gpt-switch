@@ -223,24 +223,45 @@ void describe('TUI account selection, contextual actions, and responsive clippin
 
   void it('renders destructive remove drawer requiring [y] rather than Enter', () => {
     const target = makeAccount('personal', { email: 'alice.dev@gmail.com' });
-    const enText = renderTuiFrame(makeBaseState({ mode: { kind: 'confirm-remove', target } }), {
+    const enText = renderTuiFrame(makeBaseState({ mode: { kind: 'confirm-remove', target, isActive: false } }), {
       columns: 88,
       rows: 24,
       color: false,
     }).join('\n');
     assert.equal(enText.includes('[y] Remove'), true);
+    assert.equal(enText.includes('[x]'), false);
     assert.equal(enText.includes('[n / Esc] Keep'), true);
     assert.equal(enText.includes('[Enter]'), false);
 
-    const zhText = renderTuiFrame(makeBaseState({ mode: { kind: 'confirm-remove', target } }), {
+    const enActiveText = renderTuiFrame(makeBaseState({ mode: { kind: 'confirm-remove', target, isActive: true } }), {
+      columns: 88,
+      rows: 24,
+      color: false,
+    }).join('\n');
+    assert.equal(enActiveText.includes('[y] Remove backup'), true);
+    assert.equal(enActiveText.includes('[x] Remove & sign out'), true);
+    assert.equal(enActiveText.includes('[n / Esc] Keep'), true);
+
+    const zhText = renderTuiFrame(makeBaseState({ mode: { kind: 'confirm-remove', target, isActive: false } }), {
       columns: 88,
       rows: 24,
       color: false,
       locale: 'zh',
     }).join('\n');
     assert.equal(zhText.includes('[y] 删除'), true);
+    assert.equal(zhText.includes('[x]'), false);
     assert.equal(zhText.includes('[n / Esc] 保留'), true);
     assert.equal(zhText.includes('[Enter]'), false);
+
+    const zhActiveText = renderTuiFrame(makeBaseState({ mode: { kind: 'confirm-remove', target, isActive: true } }), {
+      columns: 88,
+      rows: 24,
+      color: false,
+      locale: 'zh',
+    }).join('\n');
+    assert.equal(zhActiveText.includes('[y] 仅删备份'), true);
+    assert.equal(zhActiveText.includes('[x] 删除并登出'), true);
+    assert.equal(zhActiveText.includes('[n / Esc] 保留'), true);
   });
 
   void it('enforces narrow-terminal guard and clips all ANSI/CJK lines within viewport width', () => {
@@ -260,7 +281,7 @@ void describe('TUI account selection, contextual actions, and responsive clippin
           expectedActiveFingerprint: null,
           target: ciTarget,
           processes: [{ pid: 99, kind: 'codex-app' as const, command: 'Codex' }],
-          autoSaveUnsaved: false,
+          unsavedPolicy: 'none' as const,
         },
         en: [/Codex\.app \(pid 99\)/, /\[Enter\] Close App & switch/, /\[r\] Re-check/, /\[f\] Force switch/],
         zh: [/Codex\.app \(pid 99\)/, /\[Enter\] 关闭 App 并切换/, /\[r\] 重新检测/, /\[f\] 强行切换/],
@@ -274,7 +295,7 @@ void describe('TUI account selection, contextual actions, and responsive clippin
             { pid: 123, kind: 'codex-ide' as const, host: 'Cursor', command: 'codex' },
             { pid: 456, kind: 'codex-cli' as const, command: 'codex' },
           ],
-          autoSaveUnsaved: false,
+          unsavedPolicy: 'none' as const,
         },
         en: [/Cursor Codex \(pid 123\)/, /Codex CLI \(pid 456\)/, /\[Enter\] Re-check/, /\[f\] Force switch/],
         zh: [/Cursor Codex 插件 \(pid 123\)/, /Codex CLI \(pid 456\)/, /\[Enter\] 重新检测/, /\[f\] 强行切换/],
@@ -286,7 +307,7 @@ void describe('TUI account selection, contextual actions, and responsive clippin
           target: ciTarget,
           processes: [],
           probeFailed: true,
-          autoSaveUnsaved: false,
+          unsavedPolicy: 'none' as const,
         },
         en: [/process status unknown/, /\[Enter\] Re-check/, /\[f\] Force switch/],
         zh: [/无法确认 Codex 进程状态/, /\[Enter\] 重新检测/, /\[f\] 强行切换/],
@@ -294,6 +315,7 @@ void describe('TUI account selection, contextual actions, and responsive clippin
       {
         mode: {
           kind: 'confirm-add-running' as const,
+          unsavedPolicy: 'none' as const,
           expectedActiveFingerprint: null,
           processes: [{ pid: 789, kind: 'codex-ide' as const, host: 'VS Code', command: 'codex' }],
         },

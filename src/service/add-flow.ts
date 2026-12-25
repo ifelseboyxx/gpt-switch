@@ -13,7 +13,7 @@ import type {
   SaveAccountResult,
   SwitchAccountOptions,
 } from '../types.ts';
-import { AccountError, sessionChanged, withUnrecoveredProcesses } from './account-error.ts';
+import { AccountError } from './account-error.ts';
 import {
   assertExpectedSession,
   buildCurrentStatus,
@@ -21,8 +21,8 @@ import {
   detectAndCheckProcessGuard,
   isSameCredential,
 } from './guards.ts';
-import type { ProcessLifecycleController } from './process-lifecycle.ts';
-import { sameCanonicalCredential, syncDriftedTokenToVault } from './switch-commit.ts';
+import { type ProcessLifecycleController, runWithStopRecovery } from './process-lifecycle.ts';
+import { recheckPostStopActive, sameCanonicalCredential, syncDriftedTokenToVault } from './switch-commit.ts';
 
 export interface AddFlowContext {
   readonly activeStore: CodexActiveStore;
@@ -57,33 +57,23 @@ export function createAddFlowHandlers(ctx: AddFlowContext): {
   return {
     async prepareAddAccount(options: SwitchAccountOptions = {}): Promise<PreparedAddSession> {
       return withFileLock(ctx.lockPath, async () => {
-        let activeRead = await ctx.readActive();
+        const activeRead = await ctx.readActive();
+        let hasRawEntry = activeRead.raw !== null;
         let rawActive = activeRead.raw !== null && activeRead.raw.trim().length > 0 ? activeRead.raw : null;
         let index = readAccountIndexSync(ctx.switchHome);
         let status = buildCurrentStatus(activeRead, ctx.activeStore.mode, index.accounts);
 
         assertExpectedSession(status.credential, options.expectedActiveFingerprint);
-        const running = await detectAndCheckProcessGuard(ctx.detectProcesses, options, false);
+        const running = await detectAndCheckProcessGuard(ctx.detectProcesses, options, true);
         const stopOpts: SwitchAccountOptions = { ...options, restartApp: false };
         const stopState = await ctx.processLifecycle.stopBeforeWrite(running, stopOpts);
 
-        try {
+        return runWithStopRecovery(ctx.processLifecycle, stopState, stopOpts, async () => {
           if (stopState.stoppedAny) {
-            const postStopRead = await ctx.readActive();
-            const postStopRaw =
-              postStopRead.raw !== null && postStopRead.raw.trim().length > 0 ? postStopRead.raw : null;
-            const postStopStatus = buildCurrentStatus(postStopRead, ctx.activeStore.mode, index.accounts);
-            if (status.credential === null) {
-              if (!sameCanonicalCredential(postStopRaw, rawActive)) throw sessionChanged();
-            } else if (
-              postStopStatus.credential === null ||
-              !isSameCredential(status.credential, postStopStatus.credential)
-            ) {
-              throw sessionChanged();
-            }
-            activeRead = postStopRead;
-            rawActive = postStopRaw;
-            status = postStopStatus;
+            const post = await recheckPostStopActive(ctx.activeStore, index.accounts, status, rawActive);
+            hasRawEntry = post.raw !== null || post.location !== 'none';
+            rawActive = post.raw;
+            status = post.status;
           }
 
           let previousAccount = status.matchedAccount;
@@ -123,7 +113,7 @@ export function createAddFlowHandlers(ctx: AddFlowContext): {
           }
           await ctx.verifyOutgoingSession(previousAccount, rawActive);
 
-          if (activeRead.raw !== null) {
+          if (hasRawEntry) {
             await ctx.deleteActive();
           }
 
@@ -133,14 +123,11 @@ export function createAddFlowHandlers(ctx: AddFlowContext): {
             previousAccount,
             autoSavedAccount,
             ...(stopState.daemon.mode === 'stopped' ? { stoppedDaemon: true } : {}),
+            ...(stopState.daemon.mode === 'failed' && stopState.daemon.reason !== undefined
+              ? { daemonStopReason: stopState.daemon.reason }
+              : {}),
           };
-        } catch (err: unknown) {
-          if (stopState.stoppedAny) {
-            const unrecovered = await ctx.processLifecycle.recoverStopped(stopState, stopOpts);
-            throw withUnrecoveredProcesses(err, unrecovered);
-          }
-          throw err;
-        }
+        });
       });
     },
 
@@ -168,7 +155,19 @@ export function createAddFlowHandlers(ctx: AddFlowContext): {
           prepared.previousAccount?.id ?? null,
         );
         if (prepared.stoppedDaemon === true) {
-          await ctx.processLifecycle.recoverStopped(RESTART_STOPPED_DAEMON, {});
+          const { daemon } = await ctx.processLifecycle.startAfterCommit(RESTART_STOPPED_DAEMON, null, {});
+          return {
+            ...saved,
+            daemonRestarted: daemon.restarted,
+            ...(daemon.reason !== undefined ? { daemonRestartReason: daemon.reason } : {}),
+          };
+        }
+        if (prepared.daemonStopReason !== undefined) {
+          return {
+            ...saved,
+            daemonRestarted: false,
+            daemonRestartReason: prepared.daemonStopReason,
+          };
         }
         return saved;
       });

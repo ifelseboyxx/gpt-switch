@@ -1,15 +1,24 @@
 import { decodeMacosHexJsonIfNeeded } from '../codex/active-store.ts';
-import { canonicalizeCredentialPayload, decodeCodexCredentialOffline } from '../core/token-codec.ts';
+import { normalizeAlias } from '../core/guards.ts';
+import { canonicalizeCredentialPayload, decodeCodexCredentialOffline, deriveProfileId } from '../core/token-codec.ts';
 import { readVaultSecret, writeVaultSecret } from '../keyring/chunked.ts';
-import { upsertAccountInIndex, writeAccountIndexSync } from '../store/account-store.ts';
+import {
+  findAccountByCredential,
+  readAccountIndexSync,
+  upsertAccountInIndex,
+  writeAccountIndexSync,
+} from '../store/account-store.ts';
 import type {
   AccountIndex,
   AccountRecord,
   CodexActiveLocation,
   CodexActiveReadResult,
   CodexActiveStore,
+  CurrentStatus,
   DecodedCodexCredential,
   KeyringBackend,
+  SaveAccountOptions,
+  SaveAccountResult,
   SwitchAccountOptions,
 } from '../types.ts';
 import {
@@ -19,7 +28,15 @@ import {
   rollbackFailure,
   sessionChanged,
 } from './account-error.ts';
-import { assertVaultIdentityMatches, matchesVaultFingerprints } from './guards.ts';
+import {
+  assertAliasAvailable,
+  assertExpectedSession,
+  assertVaultIdentityMatches,
+  buildCurrentStatus,
+  chooseDefaultAlias,
+  isSameCredential,
+  matchesVaultFingerprints,
+} from './guards.ts';
 
 function isStoreModeError(error: unknown): boolean {
   return (
@@ -140,6 +157,139 @@ export async function syncDriftedTokenToVault(
   const index = upsertAccountInIndex(params.index, refreshed);
   writeAccountIndexSync(params.switchHome, index);
   return { index, account: refreshed };
+}
+
+export interface SaveCredentialToVaultParams {
+  readonly switchHome: string;
+  readonly activeStore: CodexActiveStore;
+  readonly keyring: KeyringBackend;
+  readonly vaultService: string;
+  readonly rawSecret: string;
+  readonly options: SaveAccountOptions;
+  readonly previousAccountId?: string | null;
+}
+
+export async function saveCredentialToVault(params: SaveCredentialToVaultParams): Promise<SaveAccountResult> {
+  const { switchHome, activeStore, keyring, vaultService, rawSecret, options, previousAccountId } = params;
+  const nowIso = (options.now ?? (() => new Date()))().toISOString();
+  const index = readAccountIndexSync(switchHome);
+  const summary = decodeCodexCredentialOffline(rawSecret);
+  assertExpectedSession(summary, options.expectedPayloadFingerprint);
+  const existing = findAccountByCredential(index.accounts, summary);
+  if (existing !== null) assertVaultIdentityMatches(existing, summary);
+  const explicitAlias = options.alias !== undefined ? normalizeAlias(options.alias) : undefined;
+
+  const alias = explicitAlias ?? existing?.alias ?? chooseDefaultAlias(summary, index.accounts);
+  assertAliasAvailable(index.accounts, alias, existing?.id);
+  const record: AccountRecord = {
+    ...existing,
+    id: existing?.id ?? deriveProfileId(summary),
+    alias,
+    authKind: summary.kind,
+    authMode: summary.authMode ?? existing?.authMode ?? null,
+    email: summary.email ?? existing?.email ?? null,
+    planType: summary.planType ?? existing?.planType ?? null,
+    accountId: summary.accountId ?? existing?.accountId ?? null,
+    apiKeyHint: summary.apiKeyHint ?? existing?.apiKeyHint ?? null,
+    tokenFingerprint: summary.tokenFingerprint,
+    payloadFingerprint: summary.payloadFingerprint,
+    savedAt: existing?.savedAt ?? nowIso,
+    updatedAt: nowIso,
+    lastSwitchedAt: existing?.lastSwitchedAt ?? null,
+  };
+  await writeVerifiedBackup(activeStore, keyring, vaultService, record, rawSecret);
+  const nextIndex = upsertAccountInIndex(index, record, previousAccountId);
+  writeAccountIndexSync(switchHome, nextIndex);
+  return { account: record, created: existing === null, updated: existing !== null };
+}
+
+export async function verifyOutgoingSession(
+  activeStore: CodexActiveStore,
+  keyring: KeyringBackend,
+  vaultService: string,
+  account: AccountRecord | null,
+  rawActive: string | null,
+): Promise<void> {
+  if (account !== null && rawActive !== null) {
+    const backupRaw = await readVaultSecret(keyring, vaultService, account.id);
+    const backup = backupRaw !== null ? decodeMacosHexJsonIfNeeded(backupRaw) : null;
+    if (backup === null || !sameCanonicalCredential(backup, rawActive)) {
+      throw new AccountError(
+        { code: 'backup-stale', alias: account.alias },
+        `Vault backup for "${account.alias}" is missing or out of sync. Run "gpt-switch save" before continuing.`,
+      );
+    }
+  }
+  await assertActiveUnchanged(activeStore, rawActive);
+}
+
+export async function recheckPostStopActive(
+  activeStore: CodexActiveStore,
+  accounts: readonly AccountRecord[],
+  prevStatus: CurrentStatus,
+  prevRaw: string | null,
+  expectedId?: string,
+): Promise<{
+  readonly raw: string | null;
+  readonly status: CurrentStatus;
+  readonly location: CodexActiveLocation;
+}> {
+  const postStopRead = await readActiveSafe(activeStore);
+  const postStopRaw = postStopRead.raw !== null && postStopRead.raw.trim().length > 0 ? postStopRead.raw : null;
+  const postStopStatus = buildCurrentStatus(postStopRead, activeStore.mode, accounts);
+  if (expectedId !== undefined) {
+    if (
+      postStopStatus.matchedAccount?.id !== expectedId ||
+      postStopStatus.credential === null ||
+      !isSameCredential(prevStatus.credential, postStopStatus.credential)
+    ) {
+      throw sessionChanged();
+    }
+  } else if (prevStatus.credential === null) {
+    if (!sameCanonicalCredential(postStopRaw, prevRaw)) throw sessionChanged();
+  } else if (
+    postStopStatus.credential === null ||
+    !isSameCredential(prevStatus.credential, postStopStatus.credential)
+  ) {
+    throw sessionChanged();
+  }
+  return { raw: postStopRaw, status: postStopStatus, location: postStopRead.location };
+}
+
+export interface SyncOrVerifySameAccountParams {
+  readonly switchHome: string;
+  readonly activeStore: CodexActiveStore;
+  readonly keyring: KeyringBackend;
+  readonly vaultService: string;
+  readonly index: AccountIndex;
+  readonly target: AccountRecord;
+  readonly activeStatus: CurrentStatus;
+  readonly rawActive: string | null;
+  readonly options: SwitchAccountOptions;
+}
+
+export async function syncOrVerifySameAccount(
+  params: SyncOrVerifySameAccountParams,
+): Promise<{ readonly current: AccountRecord; readonly autoSavedPrevious: boolean }> {
+  const { switchHome, activeStore, keyring, vaultService, index, target, activeStatus, rawActive, options } = params;
+  if (rawActive !== null && activeStatus.tokenDrifted && activeStatus.credential !== null) {
+    options.onPhase?.('syncing-previous', target.alias);
+    const synced = await syncDriftedTokenToVault({
+      switchHome,
+      activeStore,
+      keyring,
+      vaultService,
+      index,
+      account: target,
+      credential: activeStatus.credential,
+      rawSecret: rawActive,
+      nowIso: (options.now ?? (() => new Date()))().toISOString(),
+    });
+    await assertActiveUnchanged(activeStore, rawActive);
+    return { current: synced.account, autoSavedPrevious: true };
+  }
+  await verifyOutgoingSession(activeStore, keyring, vaultService, target, rawActive);
+  return { current: target, autoSavedPrevious: false };
 }
 
 export interface CommitSwitchParams {

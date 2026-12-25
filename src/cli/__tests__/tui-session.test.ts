@@ -138,6 +138,7 @@ void describe('Interactive TUI session workflows', () => {
 
       await press('2');
       assert.match(await press('r'), /Rename "personal"/);
+      await press('\u0015');
       await press('home');
       await press('\r');
       assert.equal((await service.listAccounts()).accounts[1]?.alias, 'home');
@@ -170,9 +171,12 @@ void describe('Interactive TUI session workflows', () => {
       await signIn('unsaved');
       await start();
 
-      assert.match(await press('\r'), /unsaved@example\.com -> work/);
-      await press('d');
+      const unsavedModal = await press('\r');
+      assert.match(unsavedModal, /unsaved@example\.com -> work/);
+      assert.match(unsavedModal, /\[d\] Discard & switch/);
+      await press('\u001b');
       assert.equal((await service.getCurrentStatus()).unsaved, true);
+      await press('\r');
       await press('\r');
       assert.equal((await service.getCurrentStatus()).matchedAccount?.alias, 'work');
       assert.ok((await service.listAccounts()).accounts.some((a) => a.alias === 'unsaved'));
@@ -239,7 +243,8 @@ void describe('Interactive TUI session workflows', () => {
       assert.match(cancelled, /Kept the new login unsaved/i);
       assert.equal((await service.getCurrentStatus()).credential?.email, 'second@example.com');
 
-      await press('a');
+      assert.match(await press('a'), /Save as "second" & add/);
+      await press('\r');
       await signIn('third');
       assert.match(await nextFrame(), /3\/3.*Detected <third@example\.com>/);
       await press('team-3');
@@ -317,6 +322,7 @@ void describe('Account context and reversible actions', () => {
       assert.match(await press('i'), /personal@example/);
       assert.doesNotMatch(await press('\u001b'), /personal@example/);
       await press('r');
+      await press('\u0015');
       await press('name!');
       assert.match(await press('\r'), /name!/);
       await press('\u007f');

@@ -66,6 +66,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let discardUnsaved = false;
   let restartApp = false;
   let restartDaemon = false;
+  let noRestartDaemon = false;
+  let logout = false;
   let quota = false;
   let noColor = false;
   let alias: string | undefined;
@@ -109,6 +111,14 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
     if (token === '--restart-daemon') {
       restartDaemon = true;
+      continue;
+    }
+    if (token === '--no-restart-daemon') {
+      noRestartDaemon = true;
+      continue;
+    }
+    if (token === '--logout') {
+      logout = true;
       continue;
     }
     if (token === '--quota') {
@@ -159,19 +169,27 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
 
   command ??= 'tui';
   if (command !== 'help' && command !== 'version') {
+    if (restartDaemon && noRestartDaemon) {
+      throw new Error('Cannot combine --restart-daemon and --no-restart-daemon.');
+    }
     const acceptsAlias = command === 'save' || command === 'add';
     const acceptsSessionFlags = command === 'add' || command === 'use' || command === 'logout';
+    const acceptsDaemonFlags = acceptsSessionFlags || (command === 'remove' && logout);
     const acceptsTarget = command === 'use' || command === 'remove' || (acceptsAlias && alias === undefined);
     const maxArgs = command === 'rename' ? 2 : acceptsTarget ? 1 : 0;
     if (positionals.length > maxArgs) {
       throw new Error(`Too many arguments for "${command}". Run "${APP_NAME} --help" for usage.`);
     }
     if (!acceptsAlias && alias !== undefined) throw new Error('--alias requires save or add.');
+    if (command !== 'remove' && logout) throw new Error('--logout requires remove.');
     if (!acceptsSessionFlags && discardUnsaved) throw new Error('--discard-unsaved requires use, add or logout.');
     if (!acceptsSessionFlags && command !== 'remove' && force)
       throw new Error('--force requires use, add, logout or remove.');
     if (command !== 'use' && restartApp) throw new Error('--restart-app requires use.');
-    if (command !== 'use' && restartDaemon) throw new Error('--restart-daemon requires use.');
+    if (!acceptsDaemonFlags && restartDaemon)
+      throw new Error('--restart-daemon requires use, logout, add or remove --logout.');
+    if (!acceptsDaemonFlags && noRestartDaemon)
+      throw new Error('--no-restart-daemon requires use, logout, add or remove --logout.');
     if (command !== 'use' && command !== 'current' && quota) throw new Error('--quota requires current or use.');
     const addAlias = alias ?? positionals[0];
     if (command === 'add' && addAlias !== undefined) normalizeAlias(addAlias);
@@ -185,6 +203,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     discardUnsaved,
     restartApp,
     restartDaemon,
+    noRestartDaemon,
+    logout,
     quota,
     noColor,
     alias,

@@ -39,9 +39,21 @@ export interface TuiToast {
   readonly settled: boolean;
 }
 
+export type UnsavedPolicy = 'none' | 'save' | 'discard';
+
 export interface UnsavedDecision {
-  readonly autoSaveUnsaved: boolean;
+  readonly unsavedPolicy: UnsavedPolicy;
   readonly expectedActiveFingerprint: string | null;
+}
+
+export function unsavedPolicyToServiceOptions(policy: UnsavedPolicy): {
+  readonly autoSaveUnsaved: boolean;
+  readonly discardUnsaved: boolean;
+} {
+  return {
+    autoSaveUnsaved: policy === 'save',
+    discardUnsaved: policy === 'discard',
+  };
 }
 
 export type TuiMode =
@@ -60,10 +72,12 @@ export type TuiMode =
   | {
       readonly kind: 'confirm-remove';
       readonly target: AccountRecord;
+      readonly isActive: boolean;
+      readonly expectedActiveFingerprint?: string | null;
     }
   | {
-      readonly kind: 'confirm-switch-unsaved';
-      readonly target: AccountRecord;
+      readonly kind: 'confirm-unsaved';
+      readonly action: { readonly kind: 'switch'; readonly target: AccountRecord } | { readonly kind: 'add' };
       readonly expectedActiveFingerprint: string;
       readonly activeLabel: string | null;
       readonly suggestedAlias: string;
@@ -74,12 +88,11 @@ export type TuiMode =
       readonly processes: readonly RunningProcessInfo[];
       readonly probeFailed?: boolean;
     })
-  | {
+  | (UnsavedDecision & {
       readonly kind: 'confirm-add-running';
-      readonly expectedActiveFingerprint: string | null;
       readonly processes: readonly RunningProcessInfo[];
       readonly probeFailed?: boolean;
-    }
+    })
   | {
       readonly kind: 'guided-add';
       readonly previousLabel: string | null;
@@ -150,23 +163,35 @@ function renderQuotaLine({ state, color, t, locale }: TuiRenderContext): string 
   return detail.length > 0 ? `${label}${detail}` : null;
 }
 
+function getModeTargetId(mode: TuiMode): string | null {
+  if ('target' in mode) return mode.target.id;
+  if (mode.kind === 'confirm-unsaved' && mode.action.kind === 'switch') return mode.action.target.id;
+  return null;
+}
+
 function renderActiveStrip(ctx: TuiRenderContext, available: number): string[] {
   const { state, cols, color, t } = ctx;
   const { status } = state.list;
   const r = rail(color);
   const label = `${r}  ${muted(t.labelActive, color)}`;
+  const activeMax = Math.max(8, cols - visibleLength(label));
   let active: string;
   if (state.mode.kind === 'guided-add' && !status.signedIn) {
-    active = accent(t.waitingForLogin, color);
+    active = accent(truncateEnd(t.waitingForLogin, activeMax), color);
   } else if (!status.signedIn || status.credential === null) {
-    active = muted(`${GLYPH.inactive} ${t.notSignedIn}`, color);
+    active = muted(truncateEnd(`${GLYPH.inactive} ${t.notSignedIn}`, activeMax), color);
   } else if (status.matchedAccount === null) {
-    const identity = maskedIdentity(status.credential, t.unknownAccount);
-    active = `${warning(GLYPH.warn + ' ' + t.tagUnsaved, color)} ${identity}`;
+    const badge = `${GLYPH.warn} ${t.tagUnsaved}`;
+    const idMax = Math.max(4, activeMax - visibleLength(badge) - 1);
+    const identity = truncateEnd(maskedIdentity(status.credential, t.unknownAccount), idMax);
+    active = `${warning(badge, color)} ${identity}`;
   } else {
-    const alias = stripTerminalControlChars(status.matchedAccount.alias);
-    const drift = status.tokenDrifted ? warning(t.tagRefreshedAutoSync, color) : '';
-    active = `${success(GLYPH.active + ' ' + alias, color)}${drift}`;
+    const aliasRaw = stripTerminalControlChars(status.matchedAccount.alias);
+    const driftText = status.tokenDrifted ? t.tagRefreshedAutoSync : '';
+    const aliasMax = Math.max(6, activeMax - visibleLength(`${GLYPH.active} `) - visibleLength(driftText));
+    const alias = truncateEnd(aliasRaw, aliasMax);
+    const drift = status.tokenDrifted ? warning(driftText, color) : '';
+    active = `${success(`${GLYPH.active} ${alias}`, color)}${drift}`;
   }
 
   const lines = [`${label}${active}`];
@@ -231,7 +256,7 @@ function renderAccountRows(ctx: TuiRenderContext, focus: number, available: numb
     const focused =
       i === focus &&
       (state.mode.kind === 'idle' ||
-        'target' in state.mode ||
+        getModeTargetId(state.mode) !== null ||
         (state.mode.kind === 'input' && state.mode.purpose === 'rename'));
     const isActive = acc.id === activeId;
     const justSettled = state.settledAccountId === acc.id;
@@ -292,7 +317,8 @@ export function layoutTuiFrame(state: TuiViewState, viewport: TuiViewport): TuiF
     return { lines: [clipAnsiLine(t.resize, viewport.columns)], interactive: false, showKittyLogo: false };
   }
 
-  const focus = 'target' in mode ? list.accounts.findIndex((a) => a.id === mode.target.id) : state.cursor;
+  const targetId = getModeTargetId(mode);
+  const focus = targetId !== null ? list.accounts.findIndex((a) => a.id === targetId) : state.cursor;
   const space = rows - footer.length;
   const feedback = modal ? drawer : drawer.slice(0, Math.max(0, space - 2));
   let remaining = space - feedback.length;

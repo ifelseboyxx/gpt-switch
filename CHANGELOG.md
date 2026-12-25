@@ -1,3 +1,12 @@
+## gpt-switch v0.5.0
+
+- Added `gpt-switch remove <target> --logout` in the CLI and `[x] Remove & sign out` on the active account in the picker so removing an expired active account can clear the active Codex session and restart a running managed daemon in one atomic step. Removing only the backup now guides you to `gpt-switch logout --discard-unsaved` if you want to sign out later.
+- Interactive switching, logging out, and guided `add` now offer three choices when an unsaved active session is present: save (`Enter` / `s`), discard (`d`), or cancel (`Esc` / `c`).
+- Updated managed `codex-daemon` detection and restart handling for recent Codex CLI releases (including `0.180.0`): recognizes `app-server.pid` alongside `daemon.pid`, filters `.staging` release binaries, raises the daemon stop timeout to 20 seconds, and automatically stops and restarts a running managed daemon by default across `use`, `-`, `logout`, `add`, and `remove --logout`. Use `--no-restart-daemon` to opt out (requires `--force` in non-TTY runs while the daemon is running) or `--restart-daemon` to explicitly request restart and warn when no daemon is running.
+- Made same-account `use <active>` stay idempotent without failing when foreground sessions run or process probing fails, while still auto-restarting a lone daemon or explicit `--force` / `--restart-daemon` requests.
+- Polished the picker and CLI ergonomics: pre-filled editable alias on `[r]` rename with `Ctrl+U` clear, clearer empty cursor and default hint on `[s]` save, ellipsized long aliases on narrow terminals, monotonic switch progress phases, localized Chinese `gpt-switch doctor` checks (including Windows `auto` and `ephemeral` store details), and surfaced daemon restart warnings on `add`.
+- Library consumers gain `RemoveAccountOptions` (`logout`, `expectedActiveFingerprint`, `restartDaemon`, `force`, `confirmProceed`, `onPhase`), `ProcessRestartPolicy` (`boolean | 'if-running'`), and optional `daemonRestarted` / `daemonRestartReason` fields on `SaveAccountResult`, `RemoveAccountResult`, and `LogoutResult`.
+
 ## gpt-switch v0.4.0
 
 - Switching, logging out, and guided `add` now guard against running Codex CLI, Codex IDE extension (`codex-ide`), Codex Desktop (`codex-app`), and managed daemon (`codex-daemon`) processes, including executables under paths with spaces, hyphens, or `=`.

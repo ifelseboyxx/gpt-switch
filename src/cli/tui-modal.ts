@@ -1,10 +1,10 @@
 import { MAX_ALIAS_LENGTH } from '../core/constants.ts';
 import { AliasValidationError } from '../core/guards.ts';
-import { analyzeRunningProcesses } from '../process/policy.ts';
+import { analyzeRunningProcesses, DEFAULT_DAEMON_RESTART_POLICY } from '../process/policy.ts';
 import type { CliLocale } from '../types.ts';
 import { formatDiagnostic } from './diagnostics.ts';
 import type { TuiActions } from './tui-actions.ts';
-import type { TuiMode } from './tui-view.ts';
+import { unsavedPolicyToServiceOptions, type TuiMode, type UnsavedDecision, type UnsavedPolicy } from './tui-view.ts';
 
 export async function handleModalKey(
   mode: Exclude<TuiMode, { kind: 'idle' }>,
@@ -44,34 +44,58 @@ export async function handleModalKey(
     return;
   }
   if (mode.kind === 'working') return;
-  if (escape || lower === 'n' || (mode.kind === 'confirm-remove' && lower === 'd')) {
+  if (
+    escape ||
+    lower === 'n' ||
+    (mode.kind === 'confirm-remove' && lower === 'd') ||
+    (mode.kind === 'confirm-unsaved' && lower === 'c')
+  ) {
     update({ kind: 'idle' });
     return;
   }
   if (mode.kind === 'confirm-remove') {
     if (lower === 'y') await actions.executeRemove(mode.target);
-    return;
-  }
-  if (mode.kind === 'confirm-add-running') {
-    if (enter || lower === 'r') await actions.startGuidedAdd();
-    else if (lower === 'f') await actions.startGuidedAdd({ force: true });
-    return;
-  }
-  const { target, expectedActiveFingerprint } = mode;
-  if (mode.kind === 'confirm-switch-unsaved') {
-    if (enter || lower === 's') {
-      await actions.confirmSwitchUnsaved(target, { autoSaveUnsaved: true, expectedActiveFingerprint });
+    else if (lower === 'x' && mode.isActive) {
+      await actions.executeRemove(mode.target, {
+        logout: true,
+        expectedActiveFingerprint: mode.expectedActiveFingerprint,
+      });
     }
     return;
   }
+  if (mode.kind === 'confirm-unsaved') {
+    const policy: UnsavedPolicy | null = enter || lower === 's' ? 'save' : lower === 'd' ? 'discard' : null;
+    if (policy === null) return;
+    const decision: UnsavedDecision = {
+      unsavedPolicy: policy,
+      expectedActiveFingerprint: mode.expectedActiveFingerprint,
+    };
+    if (mode.action.kind === 'switch') {
+      await actions.confirmSwitchUnsaved(mode.action.target, decision);
+    } else {
+      await actions.startGuidedAdd(decision);
+    }
+    return;
+  }
+  if (mode.kind === 'confirm-add-running') {
+    const decision: UnsavedDecision = {
+      unsavedPolicy: mode.unsavedPolicy,
+      expectedActiveFingerprint: mode.expectedActiveFingerprint,
+    };
+    if (enter || lower === 'r') await actions.startGuidedAdd(decision);
+    else if (lower === 'f') await actions.startGuidedAdd({ ...decision, force: true });
+    return;
+  }
+  const { target, expectedActiveFingerprint, unsavedPolicy } = mode;
+  const unsavedOpts = unsavedPolicyToServiceOptions(unsavedPolicy);
   const guard = analyzeRunningProcesses(mode.processes, mode.probeFailed === true);
   if (guard.kind === 'restartable-only') {
     if (enter) {
       await actions.executeSwitch(target, {
-        autoSaveUnsaved: mode.autoSaveUnsaved,
+        ...unsavedOpts,
         expectedActiveFingerprint,
         restartApp: guard.hasApp,
-        restartDaemon: guard.hasDaemon,
+        restartDaemon: DEFAULT_DAEMON_RESTART_POLICY,
         ignoreMissingRestartTargets: true,
         confirmProceed: (prompt) => {
           if (prompt.reason !== 'running-processes' || prompt.processes === undefined) {
@@ -79,11 +103,9 @@ export async function handleModalKey(
           }
           const live = analyzeRunningProcesses(prompt.processes);
           if (live.kind === 'daemon-only') {
-            return Promise.resolve(guard.hasDaemon);
+            return Promise.resolve(true);
           }
-          return Promise.resolve(
-            live.kind === 'restartable-only' && (!live.hasApp || guard.hasApp) && (!live.hasDaemon || guard.hasDaemon),
-          );
+          return Promise.resolve(live.kind === 'restartable-only' && (!live.hasApp || guard.hasApp));
         },
       });
       return;
@@ -95,7 +117,8 @@ export async function handleModalKey(
     if (lower === 'f') {
       await actions.executeSwitch(target, {
         force: true,
-        autoSaveUnsaved: mode.autoSaveUnsaved,
+        restartDaemon: DEFAULT_DAEMON_RESTART_POLICY,
+        ...unsavedOpts,
         expectedActiveFingerprint,
       });
     }
@@ -108,7 +131,8 @@ export async function handleModalKey(
   if (lower === 'f') {
     await actions.executeSwitch(target, {
       force: true,
-      autoSaveUnsaved: mode.autoSaveUnsaved,
+      restartDaemon: DEFAULT_DAEMON_RESTART_POLICY,
+      ...unsavedOpts,
       expectedActiveFingerprint,
     });
   }
