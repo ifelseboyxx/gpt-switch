@@ -47,14 +47,20 @@ export async function runWithTtyWatchdog<T>(
         input.destroy();
       }
     }, timeoutMs);
-    timer.unref();
   });
   try {
     return await Promise.race([runPromise, timeoutPromise]);
   } finally {
     if (timer !== null) clearTimeout(timer);
     if (timedOut) {
-      await Promise.race([runPromise.catch(() => undefined), new Promise((r) => setTimeout(r, 100).unref())]);
+      let drainTimer: ReturnType<typeof setTimeout> | null = null;
+      await Promise.race([
+        runPromise.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          drainTimer = setTimeout(resolve, 100);
+        }),
+      ]);
+      if (drainTimer !== null) clearTimeout(drainTimer);
     }
   }
 }
